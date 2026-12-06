@@ -236,19 +236,14 @@ public class AlarmModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void openBatteryOptimizationSettings(Promise promise) {
         try {
-            Intent intent;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                intent.setData(Uri.parse("package:" + reactContext.getPackageName()));
-            } else {
-                intent = new Intent(Settings.ACTION_SETTINGS);
-            }
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             reactContext.startActivity(intent);
             promise.resolve(true);
         } catch (Exception e) {
             try {
-                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse("package:" + reactContext.getPackageName()));
                 fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 reactContext.startActivity(fallback);
                 promise.resolve(true);
