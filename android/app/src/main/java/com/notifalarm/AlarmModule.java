@@ -358,14 +358,14 @@ public class AlarmModule extends ReactContextBaseJavaModule {
             AlarmPrefs.addHistory(
                     reactContext,
                     reactContext.getPackageName(),
-                    "NotifAlarm Test",
+                    "NotiAlarm Test",
                     "Sample Notification",
                     "This is how a selected app notification will wake you up.",
                     System.currentTimeMillis());
             AlarmService.startAlarm(
                     reactContext,
                     reactContext.getPackageName(),
-                    "NotifAlarm Test",
+                    "NotiAlarm Test",
                     "Sample Notification",
                     "Tap Dismiss to stop or Snooze to test the delay.");
             promise.resolve(true);

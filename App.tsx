@@ -5,6 +5,7 @@ import {
   AppState,
   FlatList,
   Image,
+  Modal,
   PermissionsAndroid,
   Platform,
   Pressable,
@@ -168,10 +169,11 @@ function MainScreen() {
     });
   }, [appFilter, apps, searchQuery, selectedSet]);
 
-  const missingCorePermission =
-    !permissions.notificationListenerEnabled ||
-    !permissions.postNotificationsGranted ||
-    !permissions.fullScreenIntentGranted;
+  const missingCoreCount =
+    (permissions.notificationListenerEnabled ? 0 : 1) +
+    (permissions.postNotificationsGranted ? 0 : 1) +
+    (permissions.fullScreenIntentGranted ? 0 : 1);
+  const missingCorePermission = missingCoreCount > 0;
 
   const isSnoozed =
     !alarmState.isRinging && alarmState.snoozeUntilMs > Date.now();
@@ -195,6 +197,19 @@ function MainScreen() {
     const nextPackages = Array.from(nextSet);
     setAlarmState(prev => ({ ...prev, selectedPackages: nextPackages }));
     try {
+      if (enabled && !permissions.notificationListenerEnabled) {
+        Alert.alert(
+          'Notification Access Needed',
+          'Enable "NotiAlarm Listener" in Android Notification Access settings so alarms can trigger for your selected apps.',
+          [
+            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Enable Now',
+              onPress: () => AlarmNative.openNotificationListenerSettings(),
+            },
+          ],
+        );
+      }
       const synced = await AlarmNative.setSelectedPackages(nextPackages);
       setAlarmState(synced);
     } catch (err: any) {
@@ -264,7 +279,7 @@ function MainScreen() {
       {/* Header */}
       <View style={styles.header}>
         <View>
-          <Text style={styles.headerTitle}>NotifAlarm</Text>
+          <Text style={styles.headerTitle}>NotiAlarm</Text>
           <Text style={styles.headerSubtitle}>
             {alarmState.monitoringEnabled
               ? `Watching ${alarmState.selectedPackages.length} selected ${
@@ -322,15 +337,10 @@ function MainScreen() {
         </View>
       )}
 
-      {/* Master Toggle & Setup Card */}
+      {/* Compact Master Toggle & Permissions Strip */}
       <View style={styles.guardCard}>
         <View style={styles.guardRow}>
-          <View style={styles.guardLabelWrap}>
-            <Text style={styles.guardTitle}>Enable Notification Alarm</Text>
-            <Text style={styles.guardSubtitle}>
-              Plays full-screen alarm when watched apps notify you
-            </Text>
-          </View>
+          <Text style={styles.guardTitle}>Enable Notification Alarm</Text>
           <Switch
             value={alarmState.monitoringEnabled}
             onValueChange={handleToggleMonitoring}
@@ -340,7 +350,7 @@ function MainScreen() {
         </View>
 
         <Pressable
-          onPress={() => setShowAllPermissions(prev => !prev)}
+          onPress={() => setShowAllPermissions(true)}
           style={styles.permSummaryRow}>
           <View
             style={[
@@ -348,49 +358,80 @@ function MainScreen() {
               missingCorePermission ? styles.dotWarn : styles.dotOk,
             ]}
           />
-          <Text style={styles.permSummaryText}>
+          <Text style={styles.permSummaryText} numberOfLines={1}>
             {missingCorePermission
-              ? 'Setup required: grant permissions to trigger alarms'
+              ? `${missingCoreCount} permission${
+                  missingCoreCount === 1 ? '' : 's'
+                } needed to trigger alarms`
               : 'All core alarm permissions active'}
           </Text>
           <Text style={styles.permToggleLink}>
-            {showAllPermissions || missingCorePermission ? 'Hide' : 'Details'}
+            {missingCorePermission ? 'Setup' : 'Details'}
           </Text>
         </Pressable>
-
-        {(showAllPermissions || missingCorePermission) && (
-          <View style={styles.permList}>
-            <PermissionRow
-              label="Notification Access"
-              detail="Reads notifications from selected apps"
-              granted={permissions.notificationListenerEnabled}
-              actionLabel="Enable"
-              onPress={() => AlarmNative.openNotificationListenerSettings()}
-            />
-            <PermissionRow
-              label="Alarm Notifications"
-              detail="Shows full-screen & lock-screen alerts"
-              granted={permissions.postNotificationsGranted}
-              actionLabel="Allow"
-              onPress={handleRequestNotificationPermission}
-            />
-            <PermissionRow
-              label="Full-Screen Intent"
-              detail="Wakes screen over lock screen (Android 14+)"
-              granted={permissions.fullScreenIntentGranted}
-              actionLabel="Allow"
-              onPress={() => AlarmNative.openFullScreenIntentSettings()}
-            />
-            <PermissionRow
-              label="Unrestricted Battery"
-              detail="Prevents OS from killing listener in background"
-              granted={permissions.batteryOptimizationIgnored}
-              actionLabel="Exempt"
-              onPress={() => AlarmNative.openBatteryOptimizationSettings()}
-            />
-          </View>
-        )}
       </View>
+
+      {/* Permissions Modal */}
+      <Modal
+        visible={showAllPermissions}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowAllPermissions(false)}>
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setShowAllPermissions(false)}>
+          <Pressable
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(20, insets.bottom + 12) },
+            ]}
+            onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>Alarm Permissions</Text>
+                <Text style={styles.modalSub}>
+                  Required for background & lock-screen alarms
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setShowAllPermissions(false)}
+                style={styles.modalCloseBtn}>
+                <Text style={styles.modalCloseText}>Done</Text>
+              </Pressable>
+            </View>
+            <View style={styles.permList}>
+              <PermissionRow
+                label="Notification Access"
+                detail="Reads notifications from selected apps"
+                granted={permissions.notificationListenerEnabled}
+                actionLabel="Enable"
+                onPress={() => AlarmNative.openNotificationListenerSettings()}
+              />
+              <PermissionRow
+                label="Alarm Notifications"
+                detail="Shows full-screen & lock-screen alerts"
+                granted={permissions.postNotificationsGranted}
+                actionLabel="Allow"
+                onPress={handleRequestNotificationPermission}
+              />
+              <PermissionRow
+                label="Full-Screen Intent"
+                detail="Wakes screen over lock screen (Android 14+)"
+                granted={permissions.fullScreenIntentGranted}
+                actionLabel="Allow"
+                onPress={() => AlarmNative.openFullScreenIntentSettings()}
+              />
+              <PermissionRow
+                label="Unrestricted Battery"
+                detail="Prevents OS from killing listener in background"
+                granted={permissions.batteryOptimizationIgnored}
+                actionLabel="Exempt"
+                onPress={() => AlarmNative.openBatteryOptimizationSettings()}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* Tab Content */}
       <View style={styles.contentArea}>
@@ -471,9 +512,6 @@ function MainScreen() {
                       <View style={styles.appInfo}>
                         <Text style={styles.appName} numberOfLines={1}>
                           {item.appName}
-                        </Text>
-                        <Text style={styles.appPkg} numberOfLines={1}>
-                          {item.packageName}
                         </Text>
                       </View>
                       <Switch
@@ -777,18 +815,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 18,
-    paddingBottom: 12,
+    paddingBottom: 8,
   },
   headerTitle: {
     color: '#F8FAFC',
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '800',
     letterSpacing: -0.3,
   },
   headerSubtitle: {
     color: '#94A3B8',
-    fontSize: 13,
-    marginTop: 2,
+    fontSize: 12,
+    marginTop: 1,
   },
   testButton: {
     backgroundColor: '#FF3B5C',
@@ -864,9 +902,10 @@ const styles = StyleSheet.create({
   },
   guardCard: {
     marginHorizontal: 16,
-    marginBottom: 10,
-    padding: 14,
-    borderRadius: 16,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 14,
     backgroundColor: '#111827',
     borderWidth: 1,
     borderColor: '#1F2937',
@@ -882,7 +921,7 @@ const styles = StyleSheet.create({
   },
   guardTitle: {
     color: '#F1F5F9',
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
   },
   guardSubtitle: {
@@ -893,11 +932,52 @@ const styles = StyleSheet.create({
   permSummaryRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 12,
-    paddingTop: 10,
+    marginTop: 6,
+    paddingTop: 7,
     borderTopWidth: 1,
     borderTopColor: '#1F2937',
     gap: 8,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.72)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#111827',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: 1,
+    borderColor: '#1F2937',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  modalTitle: {
+    color: '#F8FAFC',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  modalSub: {
+    color: '#94A3B8',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    backgroundColor: '#FF3B5C',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  modalCloseText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
   statusDot: {
     width: 8,
@@ -1041,23 +1121,24 @@ const styles = StyleSheet.create({
     backgroundColor: '#111827',
     borderWidth: 1,
     borderColor: '#1F2937',
-    borderRadius: 14,
-    padding: 12,
-    gap: 12,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 10,
   },
   appRowSelected: {
     borderColor: '#FF3B5C',
     backgroundColor: '#1A1320',
   },
   appIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 9,
   },
   appIconFallback: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 9,
     backgroundColor: '#1E293B',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1074,11 +1155,6 @@ const styles = StyleSheet.create({
     color: '#F1F5F9',
     fontSize: 15,
     fontWeight: '600',
-  },
-  appPkg: {
-    color: '#64748B',
-    fontSize: 11,
-    marginTop: 2,
   },
   centerBox: {
     flex: 1,

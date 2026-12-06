@@ -190,7 +190,7 @@ public class AlarmService extends Service {
         if (pm == null) {
             return;
         }
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NotifAlarm:AlarmServiceWakeLock");
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NotiAlarm:AlarmServiceWakeLock");
         wakeLock.setReferenceCounted(false);
         wakeLock.acquire(10 * 60 * 1000L);
     }

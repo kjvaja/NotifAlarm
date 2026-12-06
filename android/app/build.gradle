@@ -78,6 +78,11 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.notifalarm"
+    externalNativeBuild {
+        cmake {
+            buildStagingDirectory file("${System.getProperty('java.io.tmpdir')}/na")
+        }
+    }
     defaultConfig {
         applicationId "com.notifalarm"
         minSdkVersion rootProject.ext.minSdkVersion
