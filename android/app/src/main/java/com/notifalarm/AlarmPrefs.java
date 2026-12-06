@@ -14,6 +14,7 @@ import org.json.JSONObject;
 public final class AlarmPrefs {
     private static final String PREFS_NAME = "notif_alarm_prefs";
     private static final String KEY_MONITORING_ENABLED = "monitoring_enabled";
+    private static final String KEY_ADDED_PACKAGES = "added_packages";
     private static final String KEY_SELECTED_PACKAGES = "selected_packages";
     private static final String KEY_VOLUME_PERCENT = "alarm_volume_percent";
     private static final String KEY_SNOOZE_MINUTES = "snooze_minutes";
@@ -22,6 +23,9 @@ public final class AlarmPrefs {
     private static final String KEY_APP_SCHEDULES = "app_schedules_json";
     private static final String KEY_INSTALLED_APPS_CONSENT = "installed_apps_consent";
     private static final String KEY_APP_LIST_LIMIT = "app_list_limit";
+    private static final String KEY_ALARM_TONE_URI = "alarm_tone_uri";
+    private static final String KEY_ALARM_TONE_TITLE = "alarm_tone_title";
+    private static final String KEY_ALARM_TONE_IS_CUSTOM = "alarm_tone_is_custom";
     private static final String KEY_HISTORY = "alarm_history_json";
     private static final int MAX_HISTORY_ENTRIES = 30;
 
@@ -37,6 +41,22 @@ public final class AlarmPrefs {
 
     public static void setMonitoringEnabled(Context context, boolean enabled) {
         prefs(context).edit().putBoolean(KEY_MONITORING_ENABLED, enabled).apply();
+    }
+
+    public static Set<String> getAddedPackages(Context context) {
+        SharedPreferences p = prefs(context);
+        if (!p.contains(KEY_ADDED_PACKAGES)) {
+            return getSelectedPackages(context);
+        }
+        Set<String> stored = p.getStringSet(KEY_ADDED_PACKAGES, null);
+        if (stored == null) {
+            return Collections.emptySet();
+        }
+        return new HashSet<>(stored);
+    }
+
+    public static void setAddedPackages(Context context, Set<String> packages) {
+        prefs(context).edit().putStringSet(KEY_ADDED_PACKAGES, new HashSet<>(packages)).apply();
     }
 
     public static Set<String> getSelectedPackages(Context context) {
@@ -108,6 +128,32 @@ public final class AlarmPrefs {
     public static void setAppListLimit(Context context, int limit) {
         int clamped = Math.max(0, Math.min(500, limit));
         prefs(context).edit().putInt(KEY_APP_LIST_LIMIT, clamped).apply();
+    }
+
+    public static String getAlarmToneUri(Context context) {
+        return prefs(context).getString(KEY_ALARM_TONE_URI, "");
+    }
+
+    public static String getAlarmToneTitle(Context context) {
+        String title = prefs(context).getString(KEY_ALARM_TONE_TITLE, "System Default Alarm");
+        return (title == null || title.trim().isEmpty()) ? "System Default Alarm" : title;
+    }
+
+    public static boolean isAlarmToneCustom(Context context) {
+        return prefs(context).getBoolean(KEY_ALARM_TONE_IS_CUSTOM, false);
+    }
+
+    public static void setAlarmTone(
+            Context context, String uri, String title, boolean isCustom) {
+        String safeUri = uri != null ? uri : "";
+        String safeTitle =
+                (title != null && !title.trim().isEmpty()) ? title.trim() : "System Default Alarm";
+        prefs(context)
+                .edit()
+                .putString(KEY_ALARM_TONE_URI, safeUri)
+                .putString(KEY_ALARM_TONE_TITLE, safeTitle)
+                .putBoolean(KEY_ALARM_TONE_IS_CUSTOM, isCustom && !safeUri.isEmpty())
+                .apply();
     }
 
     public static synchronized JSONObject getAppSchedules(Context context) {

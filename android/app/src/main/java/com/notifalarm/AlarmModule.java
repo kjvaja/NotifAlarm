@@ -11,19 +11,26 @@ import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.util.Base64;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.BaseActivityEventListener;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
@@ -49,15 +56,54 @@ import org.json.JSONObject;
 
 public class AlarmModule extends ReactContextBaseJavaModule {
 
+    private static final int PICK_AUDIO_REQUEST_CODE = 4201;
+
     private final ReactApplicationContext reactContext;
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private boolean receiverRegistered = false;
+    private boolean activityListenerRegistered = false;
+    private Promise pendingAudioPickerPromise;
+    private MediaPlayer previewPlayer;
 
     private final BroadcastReceiver stateReceiver =
             new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     emitStateChanged();
+                }
+            };
+
+    private final BaseActivityEventListener activityEventListener =
+            new BaseActivityEventListener() {
+                @Override
+                public void onActivityResult(
+                        Activity activity,
+                        int requestCode,
+                        int resultCode,
+                        @Nullable Intent data) {
+                    if (requestCode != PICK_AUDIO_REQUEST_CODE) {
+                        return;
+                    }
+                    Promise promise = pendingAudioPickerPromise;
+                    pendingAudioPickerPromise = null;
+                    if (promise == null) {
+                        return;
+                    }
+                    if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+                        promise.resolve(null);
+                        return;
+                    }
+                    Uri uri = data.getData();
+                    try {
+                        reactContext
+                                .getContentResolver()
+                                .takePersistableUriPermission(
+                                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Exception ignored) {
+                    }
+                    String displayName = resolveAudioDisplayName(uri);
+                    AlarmPrefs.setAlarmTone(reactContext, uri.toString(), displayName, true);
+                    promise.resolve(buildStateMap());
                 }
             };
 
@@ -81,16 +127,25 @@ public class AlarmModule extends ReactContextBaseJavaModule {
                     reactContext, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
             receiverRegistered = true;
         }
+        if (!activityListenerRegistered) {
+            reactContext.addActivityEventListener(activityEventListener);
+            activityListenerRegistered = true;
+        }
     }
 
     @Override
     public void invalidate() {
+        stopPreviewInternal();
         if (receiverRegistered) {
             try {
                 reactContext.unregisterReceiver(stateReceiver);
             } catch (Exception ignored) {
             }
             receiverRegistered = false;
+        }
+        if (activityListenerRegistered) {
+            reactContext.removeActivityEventListener(activityEventListener);
+            activityListenerRegistered = false;
         }
         ioExecutor.shutdownNow();
         super.invalidate();
@@ -346,6 +401,34 @@ public class AlarmModule extends ReactContextBaseJavaModule {
     }
 
     @ReactMethod
+    public void saveAddedPackages(ReadableArray packages, Promise promise) {
+        try {
+            Set<String> prevAdded = AlarmPrefs.getAddedPackages(reactContext);
+            Set<String> prevEnabled = AlarmPrefs.getSelectedPackages(reactContext);
+            Set<String> newAdded = new HashSet<>();
+            Set<String> newEnabled = new HashSet<>();
+
+            for (int i = 0; i < packages.size(); i++) {
+                String pkg = packages.getString(i);
+                if (pkg == null) {
+                    continue;
+                }
+                newAdded.add(pkg);
+                // Keep existing ON/OFF state; newly added apps default to ON
+                if (!prevAdded.contains(pkg) || prevEnabled.contains(pkg)) {
+                    newEnabled.add(pkg);
+                }
+            }
+
+            AlarmPrefs.setAddedPackages(reactContext, newAdded);
+            AlarmPrefs.setSelectedPackages(reactContext, newEnabled);
+            promise.resolve(buildStateMap());
+        } catch (Exception e) {
+            promise.reject("SAVE_ADDED_PACKAGES_ERROR", e.getMessage(), e);
+        }
+    }
+
+    @ReactMethod
     public void updateSettings(ReadableMap settings, Promise promise) {
         try {
             if (settings.hasKey("volumePercent")) {
@@ -392,6 +475,121 @@ public class AlarmModule extends ReactContextBaseJavaModule {
         } catch (Exception e) {
             promise.reject("SET_APP_SCHEDULE_ERROR", e.getMessage(), e);
         }
+    }
+
+    @ReactMethod
+    public void getAlarmRingtones(Promise promise) {
+        ioExecutor.execute(
+                () -> {
+                    try {
+                        WritableArray result = Arguments.createArray();
+                        Set<String> seenUris = new HashSet<>();
+
+                        WritableMap defItem = Arguments.createMap();
+                        defItem.putString("uri", "");
+                        defItem.putString("title", "System Default Alarm");
+                        defItem.putString("category", "Default");
+                        result.pushMap(defItem);
+
+                        collectRingtones(RingtoneManager.TYPE_ALARM, "Alarm", seenUris, result);
+                        collectRingtones(
+                                RingtoneManager.TYPE_RINGTONE, "Ringtone", seenUris, result);
+
+                        promise.resolve(result);
+                    } catch (Exception e) {
+                        promise.reject("LIST_RINGTONES_ERROR", e.getMessage(), e);
+                    }
+                });
+    }
+
+    @ReactMethod
+    public void setAlarmTone(String uri, String title, boolean isCustom, Promise promise) {
+        try {
+            stopPreviewInternal();
+            AlarmPrefs.setAlarmTone(reactContext, uri, title, isCustom);
+            promise.resolve(buildStateMap());
+        } catch (Exception e) {
+            promise.reject("SET_ALARM_TONE_ERROR", e.getMessage(), e);
+        }
+    }
+
+    @ReactMethod
+    public void pickCustomAlarmTone(Promise promise) {
+        UiThreadUtil.runOnUiThread(
+                () -> {
+                    Activity activity = reactContext.getCurrentActivity();
+                    if (activity == null || activity.isFinishing()) {
+                        promise.reject("NO_ACTIVITY", "No active screen to open file picker.");
+                        return;
+                    }
+                    if (pendingAudioPickerPromise != null) {
+                        pendingAudioPickerPromise.resolve(null);
+                        pendingAudioPickerPromise = null;
+                    }
+                    pendingAudioPickerPromise = promise;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("audio/*");
+                        intent.addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        activity.startActivityForResult(intent, PICK_AUDIO_REQUEST_CODE);
+                    } catch (Exception e) {
+                        pendingAudioPickerPromise = null;
+                        promise.reject("OPEN_AUDIO_PICKER_ERROR", e.getMessage(), e);
+                    }
+                });
+    }
+
+    @ReactMethod
+    public void previewRingtone(String uriString, Promise promise) {
+        ioExecutor.execute(
+                () -> {
+                    try {
+                        stopPreviewInternal();
+                        Uri targetUri;
+                        if (uriString == null || uriString.trim().isEmpty()) {
+                            targetUri =
+                                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                            if (targetUri == null) {
+                                targetUri =
+                                        RingtoneManager.getDefaultUri(
+                                                RingtoneManager.TYPE_RINGTONE);
+                            }
+                        } else {
+                            targetUri = Uri.parse(uriString);
+                        }
+                        if (targetUri == null) {
+                            promise.resolve(false);
+                            return;
+                        }
+                        AudioAttributes attrs =
+                                new AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_ALARM)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                        .build();
+                        MediaPlayer player = new MediaPlayer();
+                        player.setAudioAttributes(attrs);
+                        player.setDataSource(reactContext, targetUri);
+                        player.setOnCompletionListener(mp -> stopPreviewInternal());
+                        player.prepare();
+                        player.start();
+                        synchronized (this) {
+                            previewPlayer = player;
+                        }
+                        promise.resolve(true);
+                    } catch (Exception e) {
+                        stopPreviewInternal();
+                        promise.reject("PREVIEW_RINGTONE_ERROR", e.getMessage(), e);
+                    }
+                });
+    }
+
+    @ReactMethod
+    public void stopPreview(Promise promise) {
+        stopPreviewInternal();
+        promise.resolve(true);
     }
 
     @ReactMethod
@@ -510,6 +708,11 @@ public class AlarmModule extends ReactContextBaseJavaModule {
     }
 
     private WritableMap buildStateMap() {
+        WritableArray addedArray = Arguments.createArray();
+        for (String pkg : AlarmPrefs.getAddedPackages(reactContext)) {
+            addedArray.pushString(pkg);
+        }
+
         WritableArray selectedArray = Arguments.createArray();
         for (String pkg : AlarmPrefs.getSelectedPackages(reactContext)) {
             selectedArray.pushString(pkg);
@@ -542,6 +745,7 @@ public class AlarmModule extends ReactContextBaseJavaModule {
 
         WritableMap map = Arguments.createMap();
         map.putBoolean("monitoringEnabled", AlarmPrefs.isMonitoringEnabled(reactContext));
+        map.putArray("addedPackages", addedArray);
         map.putArray("selectedPackages", selectedArray);
         map.putMap("appSchedules", schedulesMap);
         map.putInt("volumePercent", AlarmPrefs.getVolumePercent(reactContext));
@@ -550,6 +754,9 @@ public class AlarmModule extends ReactContextBaseJavaModule {
         map.putString("themeMode", AlarmPrefs.getThemeMode(reactContext));
         map.putBoolean("installedAppsConsent", AlarmPrefs.hasInstalledAppsConsent(reactContext));
         map.putInt("appListLimit", AlarmPrefs.getAppListLimit(reactContext));
+        map.putString("alarmToneUri", AlarmPrefs.getAlarmToneUri(reactContext));
+        map.putString("alarmToneTitle", AlarmPrefs.getAlarmToneTitle(reactContext));
+        map.putBoolean("alarmToneIsCustom", AlarmPrefs.isAlarmToneCustom(reactContext));
         map.putBoolean("isRinging", AlarmService.isRinging);
         map.putDouble("snoozeUntilMs", (double) AlarmService.snoozeUntilMs);
         if (activeAlarm != null) {
@@ -589,6 +796,95 @@ public class AlarmModule extends ReactContextBaseJavaModule {
             return "data:image/png;base64," + encoded;
         } catch (Exception e) {
             return "";
+        }
+    }
+
+    private void collectRingtones(
+            int type, String category, Set<String> seenUris, WritableArray out) {
+        Cursor cursor = null;
+        try {
+            RingtoneManager rm = new RingtoneManager(reactContext);
+            rm.setType(type);
+            cursor = rm.getCursor();
+            if (cursor == null) {
+                return;
+            }
+            while (cursor.moveToNext()) {
+                int pos = cursor.getPosition();
+                Uri uri = rm.getRingtoneUri(pos);
+                if (uri == null) {
+                    continue;
+                }
+                String uriStr = uri.toString();
+                if (!seenUris.add(uriStr)) {
+                    continue;
+                }
+                String title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX);
+                if (title == null || title.trim().isEmpty()) {
+                    title = category + " Tone";
+                }
+                WritableMap item = Arguments.createMap();
+                item.putString("uri", uriStr);
+                item.putString("title", title.trim());
+                item.putString("category", category);
+                out.pushMap(item);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null && !cursor.isClosed()) {
+                try {
+                    cursor.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private String resolveAudioDisplayName(Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor =
+                    reactContext
+                            .getContentResolver()
+                            .query(
+                                    uri,
+                                    new String[] {OpenableColumns.DISPLAY_NAME},
+                                    null,
+                                    null,
+                                    null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) {
+                        return name.trim();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        String last = uri.getLastPathSegment();
+        return (last != null && !last.trim().isEmpty()) ? last.trim() : "Custom Alarm Tone";
+    }
+
+    private synchronized void stopPreviewInternal() {
+        if (previewPlayer != null) {
+            try {
+                if (previewPlayer.isPlaying()) {
+                    previewPlayer.stop();
+                }
+                previewPlayer.release();
+            } catch (Exception ignored) {
+            } finally {
+                previewPlayer = null;
+            }
         }
     }
 }

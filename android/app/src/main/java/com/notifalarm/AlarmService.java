@@ -240,13 +240,23 @@ public class AlarmService extends Service {
 
     private void startAlarmAudio() {
         stopAudioOnly();
-        Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
-        if (alarmUri == null) {
-            alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        Uri defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if (defaultUri == null) {
+            defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
         }
-        if (alarmUri == null) {
-            alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        if (defaultUri == null) {
+            defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         }
+
+        String savedToneUri = AlarmPrefs.getAlarmToneUri(this);
+        Uri preferredUri = null;
+        if (savedToneUri != null && !savedToneUri.trim().isEmpty()) {
+            try {
+                preferredUri = Uri.parse(savedToneUri);
+            } catch (Exception ignored) {
+            }
+        }
+        Uri alarmUri = preferredUri != null ? preferredUri : defaultUri;
         if (alarmUri == null) {
             return;
         }
@@ -257,27 +267,45 @@ public class AlarmService extends Service {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build();
 
+        if (tryStartMediaPlayer(alarmUri, attrs)) {
+            return;
+        }
+        if (preferredUri != null && defaultUri != null && !preferredUri.equals(defaultUri)) {
+            if (tryStartMediaPlayer(defaultUri, attrs)) {
+                return;
+            }
+            alarmUri = defaultUri;
+        }
         try {
-            MediaPlayer player = new MediaPlayer();
+            Ringtone ringtone = RingtoneManager.getRingtone(this, alarmUri);
+            if (ringtone != null) {
+                ringtone.setAudioAttributes(attrs);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.setLooping(true);
+                }
+                ringtone.play();
+                fallbackRingtone = ringtone;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean tryStartMediaPlayer(Uri uri, AudioAttributes attrs) {
+        MediaPlayer player = new MediaPlayer();
+        try {
             player.setAudioAttributes(attrs);
-            player.setDataSource(this, alarmUri);
+            player.setDataSource(this, uri);
             player.setLooping(true);
             player.prepare();
             player.start();
             mediaPlayer = player;
+            return true;
         } catch (Exception e) {
             try {
-                Ringtone ringtone = RingtoneManager.getRingtone(this, alarmUri);
-                if (ringtone != null) {
-                    ringtone.setAudioAttributes(attrs);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        ringtone.setLooping(true);
-                    }
-                    ringtone.play();
-                    fallbackRingtone = ringtone;
-                }
+                player.release();
             } catch (Exception ignored) {
             }
+            return false;
         }
     }
 

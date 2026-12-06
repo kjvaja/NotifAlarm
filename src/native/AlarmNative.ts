@@ -30,8 +30,15 @@ export interface AppSchedule {
   endMinutes: number;
 }
 
+export interface AlarmToneItem {
+  uri: string;
+  title: string;
+  category: string;
+}
+
 export interface AlarmState {
   monitoringEnabled: boolean;
+  addedPackages: string[];
   selectedPackages: string[];
   appSchedules: Record<string, AppSchedule>;
   volumePercent: number;
@@ -40,6 +47,9 @@ export interface AlarmState {
   themeMode: ThemeMode;
   installedAppsConsent: boolean;
   appListLimit: number;
+  alarmToneUri: string;
+  alarmToneTitle: string;
+  alarmToneIsCustom: boolean;
   isRinging: boolean;
   snoozeUntilMs: number;
   activeAlarm: ActiveAlarmInfo | null;
@@ -98,6 +108,10 @@ export const AlarmNative = {
     return AlarmModule.setSelectedPackages(packages);
   },
 
+  async saveAddedPackages(packages: string[]): Promise<AlarmState> {
+    return AlarmModule.saveAddedPackages(packages);
+  },
+
   async updateSettings(settings: {
     volumePercent?: number;
     snoozeMinutes?: number;
@@ -128,6 +142,30 @@ export const AlarmNative = {
 
   async openTimePicker(initialMinutes: number): Promise<number> {
     return AlarmModule.openTimePicker(initialMinutes);
+  },
+
+  async getAlarmRingtones(): Promise<AlarmToneItem[]> {
+    return AlarmModule.getAlarmRingtones();
+  },
+
+  async setAlarmTone(
+    uri: string,
+    title: string,
+    isCustom: boolean,
+  ): Promise<AlarmState> {
+    return AlarmModule.setAlarmTone(uri, title, isCustom);
+  },
+
+  async pickCustomAlarmTone(): Promise<AlarmState | null> {
+    return AlarmModule.pickCustomAlarmTone();
+  },
+
+  async previewRingtone(uri: string): Promise<boolean> {
+    return AlarmModule.previewRingtone(uri);
+  },
+
+  async stopPreview(): Promise<boolean> {
+    return AlarmModule.stopPreview();
   },
 
   async testAlarm(): Promise<boolean> {

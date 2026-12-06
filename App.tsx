@@ -26,6 +26,7 @@ import {
   AlarmHistoryItem,
   AlarmNative,
   AlarmState,
+  AlarmToneItem,
   AppSchedule,
   InstalledApp,
   PermissionStatus,
@@ -33,7 +34,7 @@ import {
 } from './src/native/AlarmNative';
 
 type TabKey = 'apps' | 'settings' | 'history';
-type AppFilter = 'all' | 'user' | 'selected';
+type PickerFilter = 'all' | 'user' | 'picked';
 
 interface ThemePalette {
   bg: string;
@@ -115,14 +116,6 @@ const SCHEDULE_PRESETS = [
   { label: 'Evening (6 PM–11 PM)', startMinutes: 18 * 60, endMinutes: 23 * 60 },
 ];
 
-const APP_LIMIT_OPTIONS: { value: number; label: string }[] = [
-  { value: 5, label: '5' },
-  { value: 10, label: '10' },
-  { value: 20, label: '20' },
-  { value: 50, label: '50' },
-  { value: 0, label: 'Unlimited' },
-];
-
 const DEFAULT_SCHEDULE: AppSchedule = {
   enabled: false,
   startMinutes: 22 * 60,
@@ -131,6 +124,7 @@ const DEFAULT_SCHEDULE: AppSchedule = {
 
 const DEFAULT_STATE: AlarmState = {
   monitoringEnabled: true,
+  addedPackages: [],
   selectedPackages: [],
   appSchedules: {},
   volumePercent: 100,
@@ -139,6 +133,9 @@ const DEFAULT_STATE: AlarmState = {
   themeMode: 'dark',
   installedAppsConsent: false,
   appListLimit: 10,
+  alarmToneUri: '',
+  alarmToneTitle: 'System Default Alarm',
+  alarmToneIsCustom: false,
   isRinging: false,
   snoozeUntilMs: 0,
   activeAlarm: null,
@@ -192,14 +189,19 @@ function MainScreen() {
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [history, setHistory] = useState<AlarmHistoryItem[]>([]);
   const [loadingApps, setLoadingApps] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [appFilter, setAppFilter] = useState<AppFilter>('all');
   const [showAllPermissions, setShowAllPermissions] = useState<boolean>(false);
-  const [showLimitModal, setShowLimitModal] = useState<boolean>(false);
-  const [customLimitInput, setCustomLimitInput] = useState<string>('10');
+  const [showConsentModal, setShowConsentModal] = useState<boolean>(false);
+  const [showPickerModal, setShowPickerModal] = useState<boolean>(false);
+  const [pickerSearch, setPickerSearch] = useState<string>('');
+  const [pickerFilter, setPickerFilter] = useState<PickerFilter>('all');
+  const [pickerDraft, setPickerDraft] = useState<Set<string>>(new Set());
   const [scheduleApp, setScheduleApp] = useState<InstalledApp | null>(null);
   const [scheduleDraft, setScheduleDraft] =
     useState<AppSchedule>(DEFAULT_SCHEDULE);
+  const [showToneModal, setShowToneModal] = useState<boolean>(false);
+  const [ringtones, setRingtones] = useState<AlarmToneItem[]>([]);
+  const [loadingRingtones, setLoadingRingtones] = useState<boolean>(false);
+  const [previewingUri, setPreviewingUri] = useState<string | null>(null);
 
   const isDark =
     alarmState.themeMode === 'system'
@@ -233,14 +235,11 @@ function MainScreen() {
         AlarmNative.getHistory(),
       ]);
       setAlarmState(nextState);
-      setCustomLimitInput(
-        nextState.appListLimit > 0 ? String(nextState.appListLimit) : '',
-      );
       setPermissions(nextPerms);
       setHistory(nextHistory);
-      if (nextState.installedAppsConsent) {
+      if (nextState.installedAppsConsent && nextState.addedPackages.length > 0) {
         loadApps();
-      } else {
+      } else if (!nextState.installedAppsConsent) {
         setApps([]);
       }
     } catch (err) {
@@ -270,18 +269,48 @@ function MainScreen() {
     };
   }, [refreshStatusAndHistory]);
 
+  const addedSet = useMemo(
+    () => new Set(alarmState.addedPackages),
+    [alarmState.addedPackages],
+  );
+
   const selectedSet = useMemo(
     () => new Set(alarmState.selectedPackages),
     [alarmState.selectedPackages],
   );
 
-  const filteredApps = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const matched = apps.filter(app => {
-      if (appFilter === 'selected' && !selectedSet.has(app.packageName)) {
+  const appsByPackage = useMemo(() => {
+    const map = new Map<string, InstalledApp>();
+    for (const app of apps) {
+      map.set(app.packageName, app);
+    }
+    return map;
+  }, [apps]);
+
+  // Main list strictly contains ONLY the user's saved/picked apps
+  const myApps = useMemo(() => {
+    const list: InstalledApp[] = alarmState.addedPackages.map(pkg => {
+      const found = appsByPackage.get(pkg);
+      if (found) return found;
+      return {
+        packageName: pkg,
+        appName: pkg.split('.').pop() || pkg,
+        isSystemApp: false,
+        iconUri: '',
+      };
+    });
+    list.sort((a, b) => a.appName.localeCompare(b.appName));
+    return list;
+  }, [alarmState.addedPackages, appsByPackage]);
+
+  // Picker modal shows ALL installed apps so the user can choose which ones to save
+  const pickerApps = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return apps.filter(app => {
+      if (pickerFilter === 'user' && app.isSystemApp) {
         return false;
       }
-      if (appFilter === 'user' && app.isSystemApp) {
+      if (pickerFilter === 'picked' && !pickerDraft.has(app.packageName)) {
         return false;
       }
       if (
@@ -293,16 +322,7 @@ function MainScreen() {
       }
       return true;
     });
-    if (selectedSet.size > 0) {
-      matched.sort((a, b) => {
-        const aSel = selectedSet.has(a.packageName) ? 0 : 1;
-        const bSel = selectedSet.has(b.packageName) ? 0 : 1;
-        if (aSel !== bSel) return aSel - bSel;
-        return a.appName.localeCompare(b.appName);
-      });
-    }
-    return matched;
-  }, [appFilter, apps, searchQuery, selectedSet]);
+  }, [apps, pickerDraft, pickerFilter, pickerSearch]);
 
   const missingCoreCount =
     (permissions.notificationListenerEnabled ? 0 : 1) +
@@ -322,25 +342,10 @@ function MainScreen() {
     }
   };
 
-  const handleToggleApp = async (packageName: string, enabled: boolean) => {
-    if (
-      enabled &&
-      alarmState.appListLimit > 0 &&
-      !selectedSet.has(packageName) &&
-      alarmState.selectedPackages.length >= alarmState.appListLimit
-    ) {
-      Alert.alert(
-        'Selection Limit Reached',
-        `You set a limit of ${alarmState.appListLimit} selected ${
-          alarmState.appListLimit === 1 ? 'app' : 'apps'
-        }. Unselect an app or raise your limit to add more.`,
-        [
-          { text: 'OK', style: 'cancel' },
-          { text: 'Change Limit', onPress: () => setShowLimitModal(true) },
-        ],
-      );
-      return;
-    }
+  const handleToggleAppAlarm = async (
+    packageName: string,
+    enabled: boolean,
+  ) => {
     const nextSet = new Set(alarmState.selectedPackages);
     if (enabled) {
       nextSet.add(packageName);
@@ -365,6 +370,86 @@ function MainScreen() {
       }
       const synced = await AlarmNative.setSelectedPackages(nextPackages);
       setAlarmState(synced);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message ?? 'Could not update app alarm.');
+      refreshStatusAndHistory();
+    }
+  };
+
+  const handleOpenAppPicker = () => {
+    setPickerDraft(new Set(addedSet));
+    setPickerSearch('');
+    setPickerFilter('all');
+    if (!alarmState.installedAppsConsent) {
+      setShowConsentModal(true);
+      return;
+    }
+    setShowPickerModal(true);
+    if (apps.length === 0) {
+      loadApps();
+    }
+  };
+
+  const handleGrantConsentAndOpenPicker = async () => {
+    setShowConsentModal(false);
+    setAlarmState(prev => ({ ...prev, installedAppsConsent: true }));
+    if (AlarmNative.isAvailable()) {
+      try {
+        const synced = await AlarmNative.setInstalledAppsConsent(true);
+        setAlarmState(synced);
+      } catch (err: any) {
+        Alert.alert('Error', err?.message ?? 'Could not save permission.');
+        return;
+      }
+    }
+    setShowPickerModal(true);
+    loadApps();
+  };
+
+  const handleRevokeInstalledAppsAccess = async () => {
+    setApps([]);
+    setAlarmState(prev => ({ ...prev, installedAppsConsent: false }));
+    if (!AlarmNative.isAvailable()) return;
+    try {
+      const synced = await AlarmNative.setInstalledAppsConsent(false);
+      setAlarmState(synced);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message ?? 'Could not update access.');
+    }
+  };
+
+  const handleTogglePickerItem = (packageName: string) => {
+    setPickerDraft(prev => {
+      const next = new Set(prev);
+      if (next.has(packageName)) {
+        next.delete(packageName);
+      } else {
+        next.add(packageName);
+      }
+      return next;
+    });
+  };
+
+  const handleSavePickerSelection = async () => {
+    const nextAdded = Array.from(pickerDraft);
+    setShowPickerModal(false);
+    if (!AlarmNative.isAvailable()) return;
+    try {
+      const synced = await AlarmNative.saveAddedPackages(nextAdded);
+      setAlarmState(synced);
+      if (nextAdded.length > 0 && !permissions.notificationListenerEnabled) {
+        Alert.alert(
+          'Notification Access Needed',
+          'Enable "NotiAlarm Listener" in Android Notification Access settings so alarms can ring for your saved apps.',
+          [
+            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Enable Now',
+              onPress: () => AlarmNative.openNotificationListenerSettings(),
+            },
+          ],
+        );
+      }
     } catch (err: any) {
       Alert.alert('Error', err?.message ?? 'Could not save selected apps.');
       refreshStatusAndHistory();
@@ -415,14 +500,8 @@ function MainScreen() {
     snoozeMinutes?: number;
     vibrateEnabled?: boolean;
     themeMode?: ThemeMode;
-    appListLimit?: number;
   }) => {
     setAlarmState(prev => ({ ...prev, ...patch }));
-    if (patch.appListLimit !== undefined) {
-      setCustomLimitInput(
-        patch.appListLimit > 0 ? String(patch.appListLimit) : '',
-      );
-    }
     if (!AlarmNative.isAvailable()) return;
     try {
       const synced = await AlarmNative.updateSettings(patch);
@@ -432,41 +511,6 @@ function MainScreen() {
     }
   };
 
-  const handleGrantInstalledAppsAccess = async () => {
-    setAlarmState(prev => ({ ...prev, installedAppsConsent: true }));
-    if (!AlarmNative.isAvailable()) return;
-    try {
-      const synced = await AlarmNative.setInstalledAppsConsent(true);
-      setAlarmState(synced);
-      await loadApps();
-    } catch (err: any) {
-      Alert.alert('Error', err?.message ?? 'Could not enable app list access.');
-    }
-  };
-
-  const handleRevokeInstalledAppsAccess = async () => {
-    setShowLimitModal(false);
-    setApps([]);
-    setAlarmState(prev => ({ ...prev, installedAppsConsent: false }));
-    if (!AlarmNative.isAvailable()) return;
-    try {
-      const synced = await AlarmNative.setInstalledAppsConsent(false);
-      setAlarmState(synced);
-    } catch (err: any) {
-      Alert.alert('Error', err?.message ?? 'Could not update app list access.');
-    }
-  };
-
-  const handleApplyCustomLimit = () => {
-    const parsed = parseInt(customLimitInput.trim(), 10);
-    if (Number.isNaN(parsed) || parsed < 1) {
-      handleUpdateSettings({ appListLimit: 0 });
-    } else {
-      handleUpdateSettings({ appListLimit: Math.min(500, parsed) });
-    }
-    setShowLimitModal(false);
-  };
-
   const handleQuickToggleTheme = () => {
     handleUpdateSettings({ themeMode: isDark ? 'light' : 'dark' });
   };
@@ -474,6 +518,76 @@ function MainScreen() {
   const handleClearHistory = async () => {
     await AlarmNative.clearHistory();
     setHistory([]);
+  };
+
+  const openToneModal = async () => {
+    setShowToneModal(true);
+    if (!AlarmNative.isAvailable()) return;
+    setLoadingRingtones(true);
+    try {
+      const list = await AlarmNative.getAlarmRingtones();
+      setRingtones(list);
+    } catch (err) {
+      console.warn('Failed to load ringtones', err);
+    } finally {
+      setLoadingRingtones(false);
+    }
+  };
+
+  const closeToneModal = () => {
+    setShowToneModal(false);
+    setPreviewingUri(null);
+    if (AlarmNative.isAvailable()) {
+      AlarmNative.stopPreview().catch(() => {});
+    }
+  };
+
+  const handleSelectTone = async (tone: AlarmToneItem) => {
+    setPreviewingUri(null);
+    if (!AlarmNative.isAvailable()) return;
+    try {
+      const synced = await AlarmNative.setAlarmTone(
+        tone.uri,
+        tone.title,
+        false,
+      );
+      setAlarmState(synced);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message ?? 'Could not update alarm sound.');
+    }
+  };
+
+  const handlePickCustomTone = async () => {
+    setPreviewingUri(null);
+    if (!AlarmNative.isAvailable()) return;
+    try {
+      await AlarmNative.stopPreview().catch(() => {});
+      const synced = await AlarmNative.pickCustomAlarmTone();
+      if (synced) {
+        setAlarmState(synced);
+      }
+    } catch (err: any) {
+      Alert.alert('Error', err?.message ?? 'Could not pick custom audio file.');
+    }
+  };
+
+  const handleTogglePreview = async (uri: string) => {
+    if (!AlarmNative.isAvailable()) return;
+    if (previewingUri === uri) {
+      setPreviewingUri(null);
+      await AlarmNative.stopPreview().catch(() => {});
+      return;
+    }
+    setPreviewingUri(uri);
+    try {
+      await AlarmNative.previewRingtone(uri);
+    } catch (err: any) {
+      setPreviewingUri(null);
+      Alert.alert(
+        'Preview Failed',
+        err?.message ?? 'Could not play this tone.',
+      );
+    }
   };
 
   const openAppScheduleModal = (app: InstalledApp) => {
@@ -532,7 +646,7 @@ function MainScreen() {
           <Text style={styles.headerTitle}>NotiAlarm</Text>
           <Text style={styles.headerSubtitle}>
             {alarmState.monitoringEnabled
-              ? `Watching ${alarmState.selectedPackages.length} selected ${
+              ? `Watching ${alarmState.selectedPackages.length} active ${
                   alarmState.selectedPackages.length === 1 ? 'app' : 'apps'
                 }`
               : 'Alarm monitoring paused'}
@@ -699,6 +813,190 @@ function MainScreen() {
         </Pressable>
       </Modal>
 
+      {/* Permission Request Modal Before Reading Installed Apps */}
+      <Modal
+        visible={showConsentModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowConsentModal(false)}>
+        <Pressable
+          style={styles.centerModalBackdrop}
+          onPress={() => setShowConsentModal(false)}>
+          <Pressable style={styles.consentDialog} onPress={() => {}}>
+            <Text style={styles.consentBadge}>PERMISSION REQUIRED</Text>
+            <Text style={styles.consentTitle}>
+              Allow Access to Installed Apps?
+            </Text>
+            <Text style={styles.consentDesc}>
+              NotiAlarm needs your permission to view installed apps on your
+              device so you can pick which apps to add to your alarm list. This
+              list stays strictly on your phone.
+            </Text>
+            <View style={styles.consentActions}>
+              <Pressable
+                onPress={() => setShowConsentModal(false)}
+                style={({ pressed }) => [
+                  styles.modalSecondaryBtn,
+                  styles.consentBtnFlex,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={styles.modalSecondaryText}>Deny</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleGrantConsentAndOpenPicker}
+                style={({ pressed }) => [
+                  styles.modalCloseBtn,
+                  styles.consentBtnFlex,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={styles.modalCloseText}>Allow</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* All-Apps Picker Modal (Choose & Save apps to Main List) */}
+      <Modal
+        visible={showPickerModal}
+        animationType="slide"
+        onRequestClose={() => setShowPickerModal(false)}>
+        <View
+          style={[
+            styles.pickerRoot,
+            {
+              paddingTop: insets.top + 10,
+              paddingBottom: Math.max(14, insets.bottom + 10),
+            },
+          ]}>
+          <View style={styles.pickerHeader}>
+            <View style={styles.guardLabelWrap}>
+              <Text style={styles.modalTitle}>Select Apps</Text>
+              <Text style={styles.modalSub}>
+                {pickerDraft.size} selected · Tap Save to show only these apps
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setShowPickerModal(false)}
+              style={styles.modalSecondaryBtn}>
+              <Text style={styles.modalSecondaryText}>Cancel</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.searchRow}>
+            <TextInput
+              value={pickerSearch}
+              onChangeText={setPickerSearch}
+              placeholder="Search all installed apps..."
+              placeholderTextColor={theme.textMuted}
+              style={styles.searchInput}
+              autoCorrect={false}
+            />
+            <Pressable
+              onPress={loadApps}
+              style={({ pressed }) => [
+                styles.refreshBtn,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={styles.refreshBtnText}>Refresh</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.filterRow}>
+            <FilterChip
+              label={`All (${apps.length})`}
+              active={pickerFilter === 'all'}
+              onPress={() => setPickerFilter('all')}
+              styles={styles}
+            />
+            <FilterChip
+              label="User Apps"
+              active={pickerFilter === 'user'}
+              onPress={() => setPickerFilter('user')}
+              styles={styles}
+            />
+            <FilterChip
+              label={`Selected (${pickerDraft.size})`}
+              active={pickerFilter === 'picked'}
+              onPress={() => setPickerFilter('picked')}
+              styles={styles}
+            />
+          </View>
+
+          {loadingApps ? (
+            <View style={styles.centerBox}>
+              <ActivityIndicator size="large" color={theme.accent} />
+              <Text style={styles.emptyText}>Loading installed apps...</Text>
+            </View>
+          ) : (
+            <FlatList
+              data={pickerApps}
+              keyExtractor={item => item.packageName}
+              contentContainerStyle={styles.listContent}
+              initialNumToRender={18}
+              maxToRenderPerBatch={24}
+              renderItem={({ item }) => {
+                const checked = pickerDraft.has(item.packageName);
+                return (
+                  <Pressable
+                    onPress={() => handleTogglePickerItem(item.packageName)}
+                    style={[
+                      styles.appRow,
+                      checked && styles.appRowSelected,
+                    ]}>
+                    {item.iconUri ? (
+                      <Image
+                        source={{ uri: item.iconUri }}
+                        style={styles.appIcon}
+                      />
+                    ) : (
+                      <View style={styles.appIconFallback}>
+                        <Text style={styles.appIconLetter}>
+                          {item.appName.slice(0, 1).toUpperCase()}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.appInfo}>
+                      <Text style={styles.appName} numberOfLines={1}>
+                        {item.appName}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.checkBox,
+                        checked && styles.checkBoxChecked,
+                      ]}>
+                      {checked && <Text style={styles.checkMark}>✓</Text>}
+                    </View>
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={
+                <View style={styles.centerBox}>
+                  <Text style={styles.emptyTitle}>No matching apps</Text>
+                  <Text style={styles.emptyText}>
+                    Try clearing your search or switching filters.
+                  </Text>
+                </View>
+              }
+            />
+          )}
+
+          <View style={styles.pickerFooter}>
+            <Pressable
+              onPress={handleSavePickerSelection}
+              style={({ pressed }) => [
+                styles.savePickerBtn,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={styles.saveScheduleText}>
+                Save Selected Apps ({pickerDraft.size})
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
       {/* Per-App Time Frame Modal */}
       <Modal
         visible={Boolean(scheduleApp)}
@@ -840,334 +1138,244 @@ function MainScreen() {
         </Pressable>
       </Modal>
 
-      {/* Apps List Limit & Access Modal */}
+      {/* Alarm Sound & Custom Tone Modal */}
       <Modal
-        visible={showLimitModal}
-        transparent
+        visible={showToneModal}
         animationType="slide"
-        onRequestClose={() => setShowLimitModal(false)}>
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setShowLimitModal(false)}>
-          <Pressable
-            style={[
-              styles.modalSheet,
-              { paddingBottom: Math.max(20, insets.bottom + 12) },
-            ]}
-            onPress={() => {}}>
-            <View style={styles.modalHeader}>
-              <View style={styles.guardLabelWrap}>
-                <Text style={styles.modalTitle}>App Selection Limit</Text>
-                <Text style={styles.modalSub}>
-                  Choose how many apps you can select from all installed apps
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => setShowLimitModal(false)}
-                style={styles.modalCloseBtn}>
-                <Text style={styles.modalCloseText}>Done</Text>
-              </Pressable>
+        onRequestClose={closeToneModal}>
+        <View
+          style={[
+            styles.pickerRoot,
+            {
+              paddingTop: insets.top + 10,
+              paddingBottom: Math.max(14, insets.bottom + 10),
+            },
+          ]}>
+          <View style={styles.pickerHeader}>
+            <View style={styles.guardLabelWrap}>
+              <Text style={styles.modalTitle}>Alarm Sound</Text>
+              <Text style={styles.modalSub} numberOfLines={1}>
+                Current: {alarmState.alarmToneTitle}
+              </Text>
             </View>
+            <Pressable
+              onPress={closeToneModal}
+              style={styles.modalCloseBtn}>
+              <Text style={styles.modalCloseText}>Done</Text>
+            </Pressable>
+          </View>
 
-            <View style={styles.chipWrap}>
-              {APP_LIMIT_OPTIONS.map(opt => {
-                const active = alarmState.appListLimit === opt.value;
-                return (
-                  <Pressable
-                    key={opt.label}
-                    onPress={() => {
-                      handleUpdateSettings({ appListLimit: opt.value });
-                      setShowLimitModal(false);
-                    }}
-                    style={[
-                      styles.presetChip,
-                      active && styles.presetChipActive,
-                    ]}>
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        active && styles.presetChipTextActive,
-                      ]}>
-                      {opt.label === 'Unlimited'
-                        ? 'Unlimited'
-                        : `Max ${opt.label} Apps`}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+          <View style={styles.customToneCard}>
+            <View style={styles.guardLabelWrap}>
+              <Text style={styles.permLabel}>Custom Audio File</Text>
+              <Text style={styles.permDetail} numberOfLines={1}>
+                {alarmState.alarmToneIsCustom
+                  ? `Selected: ${alarmState.alarmToneTitle}`
+                  : 'Pick any MP3, WAV, M4A, or OGG from your phone'}
+              </Text>
             </View>
-
-            <View style={styles.customLimitRow}>
-              <TextInput
-                value={customLimitInput}
-                onChangeText={setCustomLimitInput}
-                keyboardType="number-pad"
-                placeholder="Custom number (e.g. 15)"
-                placeholderTextColor={theme.textMuted}
-                style={styles.searchInput}
-              />
+            {alarmState.alarmToneIsCustom && (
               <Pressable
-                onPress={handleApplyCustomLimit}
-                style={({ pressed }) => [
-                  styles.modalCloseBtn,
-                  pressed && styles.pressed,
-                ]}>
-                <Text style={styles.modalCloseText}>Apply</Text>
-              </Pressable>
-            </View>
-
-            {alarmState.installedAppsConsent && (
-              <Pressable
-                onPress={handleRevokeInstalledAppsAccess}
-                style={({ pressed }) => [
-                  styles.revokeBtn,
-                  pressed && styles.pressed,
-                ]}>
-                <Text style={styles.revokeBtnText}>
-                  Revoke Installed Apps Access
+                onPress={() => handleTogglePreview(alarmState.alarmToneUri)}
+                style={styles.previewBtn}>
+                <Text style={styles.previewBtnText}>
+                  {previewingUri === alarmState.alarmToneUri ? 'Stop' : 'Play'}
                 </Text>
               </Pressable>
             )}
-          </Pressable>
-        </Pressable>
+            <Pressable
+              onPress={handlePickCustomTone}
+              style={({ pressed }) => [
+                styles.chooseAppsBtn,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={styles.chooseAppsBtnText}>Browse</Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.toneSectionLabel}>
+            Device Default Alarm & Ringtone Sounds
+          </Text>
+
+          {loadingRingtones ? (
+            <View style={styles.centerBox}>
+              <ActivityIndicator size="large" color={theme.accent} />
+              <Text style={styles.emptyText}>Loading system tones...</Text>
+            </View>
+          ) : (
+            <FlatList
+              data={ringtones}
+              keyExtractor={item => `${item.category}_${item.uri}`}
+              contentContainerStyle={styles.listContent}
+              renderItem={({ item }) => {
+                const isSelected =
+                  !alarmState.alarmToneIsCustom &&
+                  alarmState.alarmToneUri === item.uri;
+                const isPlaying = previewingUri === item.uri;
+                return (
+                  <Pressable
+                    onPress={() => handleSelectTone(item)}
+                    style={[
+                      styles.appRow,
+                      isSelected && styles.appRowSelected,
+                    ]}>
+                    <View
+                      style={[
+                        styles.radioOuter,
+                        isSelected && styles.radioOuterActive,
+                      ]}>
+                      {isSelected && <View style={styles.radioInner} />}
+                    </View>
+                    <View style={styles.appInfo}>
+                      <Text style={styles.appName} numberOfLines={1}>
+                        {item.title}
+                      </Text>
+                      <Text style={styles.permDetail}>{item.category}</Text>
+                    </View>
+                    <Pressable
+                      onPress={e => {
+                        e.stopPropagation();
+                        handleTogglePreview(item.uri);
+                      }}
+                      style={({ pressed }) => [
+                        styles.previewBtn,
+                        isPlaying && styles.previewBtnActive,
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.previewBtnText,
+                          isPlaying && styles.previewBtnTextActive,
+                        ]}>
+                        {isPlaying ? 'Stop' : 'Play'}
+                      </Text>
+                    </Pressable>
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={
+                <View style={styles.centerBox}>
+                  <Text style={styles.emptyTitle}>No system tones found</Text>
+                  <Text style={styles.emptyText}>
+                    Tap Browse above to pick a custom audio file.
+                  </Text>
+                </View>
+              }
+            />
+          )}
+        </View>
       </Modal>
 
       {/* Tab Content */}
       <View style={styles.contentArea}>
         {activeTab === 'apps' && (
           <View style={styles.tabFill}>
-            {!alarmState.installedAppsConsent ? (
-              <ScrollView contentContainerStyle={styles.consentContainer}>
-                <View style={styles.consentCard}>
-                  <Text style={styles.consentBadge}>PERMISSION REQUIRED</Text>
-                  <Text style={styles.consentTitle}>
-                    Allow Access to Installed Apps
-                  </Text>
-                  <Text style={styles.consentDesc}>
-                    NotiAlarm needs your permission to read installed apps on
-                    this device so you can choose which apps trigger alarms. Your
-                    app list stays strictly on your phone.
-                  </Text>
+            <View style={styles.mainListBar}>
+              <Text style={styles.mainListHeading}>
+                Your Saved Apps ({myApps.length})
+              </Text>
+              <Pressable
+                onPress={handleOpenAppPicker}
+                style={({ pressed }) => [
+                  styles.chooseAppsBtn,
+                  pressed && styles.pressed,
+                ]}>
+                <Text style={styles.chooseAppsBtnText}>
+                  {myApps.length > 0 ? '+ Edit Apps' : '+ Select Apps'}
+                </Text>
+              </Pressable>
+            </View>
 
-                  <Text style={styles.consentLabel}>
-                    Max apps you want to select
-                  </Text>
-                  <View style={styles.chipWrap}>
-                    {APP_LIMIT_OPTIONS.map(opt => {
-                      const active = alarmState.appListLimit === opt.value;
-                      return (
-                        <Pressable
-                          key={opt.label}
-                          onPress={() =>
-                            handleUpdateSettings({ appListLimit: opt.value })
-                          }
-                          style={[
-                            styles.presetChip,
-                            active && styles.presetChipActive,
-                          ]}>
-                          <Text
-                            style={[
-                              styles.presetChipText,
-                              active && styles.presetChipTextActive,
-                            ]}>
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-
-                  <View style={styles.customLimitRow}>
-                    <TextInput
-                      value={customLimitInput}
-                      onChangeText={text => {
-                        setCustomLimitInput(text);
-                        const parsed = parseInt(text.trim(), 10);
-                        if (!Number.isNaN(parsed) && parsed >= 1) {
-                          handleUpdateSettings({
-                            appListLimit: Math.min(500, parsed),
-                          });
-                        }
-                      }}
-                      keyboardType="number-pad"
-                      placeholder="Or enter custom max (e.g. 15)"
-                      placeholderTextColor={theme.textMuted}
-                      style={styles.searchInput}
-                    />
-                  </View>
-
+            <FlatList
+              data={myApps}
+              keyExtractor={item => item.packageName}
+              contentContainerStyle={
+                myApps.length === 0 ? styles.emptyListFill : styles.listContent
+              }
+              renderItem={({ item }) => {
+                const isAlarmEnabled = selectedSet.has(item.packageName);
+                const schedule = alarmState.appSchedules[item.packageName];
+                const hasSchedule = Boolean(schedule?.enabled);
+                return (
                   <Pressable
-                    onPress={handleGrantInstalledAppsAccess}
-                    style={({ pressed }) => [
-                      styles.saveScheduleBtn,
-                      pressed && styles.pressed,
-                    ]}>
-                    <Text style={styles.saveScheduleText}>
-                      Allow & Browse All Apps
-                    </Text>
-                  </Pressable>
-                </View>
-              </ScrollView>
-            ) : (
-              <>
-                <View style={styles.searchRow}>
-                  <TextInput
-                    value={searchQuery}
-                    onChangeText={setSearchQuery}
-                    placeholder="Search installed apps..."
-                    placeholderTextColor={theme.textMuted}
-                    style={styles.searchInput}
-                    autoCorrect={false}
-                  />
-                  <Pressable
-                    onPress={loadApps}
-                    style={({ pressed }) => [
-                      styles.refreshBtn,
-                      pressed && styles.pressed,
-                    ]}>
-                    <Text style={styles.refreshBtnText}>Refresh</Text>
-                  </Pressable>
-                </View>
-
-                <View style={styles.filterRow}>
-                  <FilterChip
-                    label={`All (${apps.length})`}
-                    active={appFilter === 'all'}
-                    onPress={() => setAppFilter('all')}
-                    styles={styles}
-                  />
-                  <FilterChip
-                    label={
-                      alarmState.appListLimit > 0
-                        ? `Selected (${alarmState.selectedPackages.length}/${alarmState.appListLimit})`
-                        : `Selected (${alarmState.selectedPackages.length})`
+                    onPress={() =>
+                      handleToggleAppAlarm(item.packageName, !isAlarmEnabled)
                     }
-                    active={appFilter === 'selected'}
-                    onPress={() => setAppFilter('selected')}
-                    styles={styles}
-                  />
-                  <FilterChip
-                    label="User"
-                    active={appFilter === 'user'}
-                    onPress={() => setAppFilter('user')}
-                    styles={styles}
-                  />
-                  <Pressable
-                    onPress={() => setShowLimitModal(true)}
                     style={[
-                      styles.filterChip,
-                      alarmState.appListLimit > 0 && styles.filterChipActive,
+                      styles.appRow,
+                      isAlarmEnabled && styles.appRowSelected,
                     ]}>
-                    <Text
-                      style={[
-                        styles.filterChipText,
-                        alarmState.appListLimit > 0 &&
-                          styles.filterChipTextActive,
-                      ]}>
-                      {alarmState.appListLimit > 0
-                        ? `Max: ${alarmState.appListLimit}`
-                        : 'Max: All'}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                {loadingApps ? (
-                  <View style={styles.centerBox}>
-                    <ActivityIndicator size="large" color={theme.accent} />
-                    <Text style={styles.emptyText}>
-                      Loading installed apps...
-                    </Text>
-                  </View>
-                ) : (
-                  <FlatList
-                    data={filteredApps}
-                    keyExtractor={item => item.packageName}
-                    contentContainerStyle={styles.listContent}
-                    initialNumToRender={16}
-                    maxToRenderPerBatch={20}
-                    renderItem={({ item }) => {
-                      const isSelected = selectedSet.has(item.packageName);
-                      const schedule =
-                        alarmState.appSchedules[item.packageName];
-                      const hasSchedule = Boolean(schedule?.enabled);
-                      return (
-                        <Pressable
-                          onPress={() =>
-                            handleToggleApp(item.packageName, !isSelected)
-                          }
-                          style={[
-                            styles.appRow,
-                            isSelected && styles.appRowSelected,
-                          ]}>
-                          {item.iconUri ? (
-                            <Image
-                              source={{ uri: item.iconUri }}
-                              style={styles.appIcon}
-                            />
-                          ) : (
-                            <View style={styles.appIconFallback}>
-                              <Text style={styles.appIconLetter}>
-                                {item.appName.slice(0, 1).toUpperCase()}
-                              </Text>
-                            </View>
-                          )}
-                          <View style={styles.appInfo}>
-                            <Text style={styles.appName} numberOfLines={1}>
-                              {item.appName}
-                            </Text>
-                          </View>
-                          {isSelected && (
-                            <Pressable
-                              onPress={e => {
-                                e.stopPropagation();
-                                openAppScheduleModal(item);
-                              }}
-                              style={({ pressed }) => [
-                                styles.schedulePill,
-                                hasSchedule && styles.schedulePillActive,
-                                pressed && styles.pressed,
-                              ]}>
-                              <Text
-                                style={[
-                                  styles.schedulePillText,
-                                  hasSchedule && styles.schedulePillTextActive,
-                                ]}>
-                                {hasSchedule && schedule
-                                  ? `${formatMinutesOfDay(
-                                      schedule.startMinutes,
-                                    )} – ${formatMinutesOfDay(
-                                      schedule.endMinutes,
-                                    )}`
-                                  : '24/7'}
-                              </Text>
-                            </Pressable>
-                          )}
-                          <Switch
-                            value={isSelected}
-                            onValueChange={val =>
-                              handleToggleApp(item.packageName, val)
-                            }
-                            trackColor={{
-                              false: theme.switchTrackOff,
-                              true: theme.accent,
-                            }}
-                            thumbColor={theme.switchThumb}
-                          />
-                        </Pressable>
-                      );
-                    }}
-                    ListEmptyComponent={
-                      <View style={styles.centerBox}>
-                        <Text style={styles.emptyTitle}>No matching apps</Text>
-                        <Text style={styles.emptyText}>
-                          Try clearing your search or switching filters.
+                    {item.iconUri ? (
+                      <Image
+                        source={{ uri: item.iconUri }}
+                        style={styles.appIcon}
+                      />
+                    ) : (
+                      <View style={styles.appIconFallback}>
+                        <Text style={styles.appIconLetter}>
+                          {item.appName.slice(0, 1).toUpperCase()}
                         </Text>
                       </View>
-                    }
-                  />
-                )}
-              </>
-            )}
+                    )}
+                    <View style={styles.appInfo}>
+                      <Text style={styles.appName} numberOfLines={1}>
+                        {item.appName}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={e => {
+                        e.stopPropagation();
+                        openAppScheduleModal(item);
+                      }}
+                      style={({ pressed }) => [
+                        styles.schedulePill,
+                        hasSchedule && styles.schedulePillActive,
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.schedulePillText,
+                          hasSchedule && styles.schedulePillTextActive,
+                        ]}>
+                        {hasSchedule && schedule
+                          ? `${formatMinutesOfDay(
+                              schedule.startMinutes,
+                            )} – ${formatMinutesOfDay(schedule.endMinutes)}`
+                          : '24/7'}
+                      </Text>
+                    </Pressable>
+                    <Switch
+                      value={isAlarmEnabled}
+                      onValueChange={val =>
+                        handleToggleAppAlarm(item.packageName, val)
+                      }
+                      trackColor={{
+                        false: theme.switchTrackOff,
+                        true: theme.accent,
+                      }}
+                      thumbColor={theme.switchThumb}
+                    />
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyTitle}>No apps added yet</Text>
+                  <Text style={styles.emptyText}>
+                    Tap "+ Select Apps" to choose the apps you want in NotiAlarm
+                    (for example, 5 apps). Only your saved apps appear here.
+                  </Text>
+                  <Pressable
+                    onPress={handleOpenAppPicker}
+                    style={({ pressed }) => [
+                      styles.emptyActionBtn,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.saveScheduleText}>+ Select Apps</Text>
+                  </Pressable>
+                </View>
+              }
+            />
           </View>
         )}
 
@@ -1175,58 +1383,33 @@ function MainScreen() {
           <ScrollView contentContainerStyle={styles.settingsScroll}>
             <View style={styles.settingCard}>
               <View style={styles.settingHeader}>
-                <Text style={styles.settingTitle}>Max Selectable Apps</Text>
-                <Text style={styles.settingValue}>
-                  {alarmState.appListLimit > 0
-                    ? `${alarmState.appListLimit} apps`
-                    : 'Unlimited'}
+                <Text style={styles.settingTitle}>Alarm Sound</Text>
+                <Text style={styles.settingValue} numberOfLines={1}>
+                  {alarmState.alarmToneIsCustom ? 'Custom' : 'Default'}
                 </Text>
               </View>
-              <Text style={styles.settingDesc}>
-                Maximum number of apps you can enable for alarms from the full
-                app list.
+              <Text style={styles.settingDesc} numberOfLines={1}>
+                {alarmState.alarmToneTitle}
               </Text>
-              <View style={styles.chipWrap}>
-                {APP_LIMIT_OPTIONS.map(opt => {
-                  const active = alarmState.appListLimit === opt.value;
-                  return (
-                    <Pressable
-                      key={opt.label}
-                      onPress={() =>
-                        handleUpdateSettings({ appListLimit: opt.value })
-                      }
-                      style={[
-                        styles.presetChip,
-                        active && styles.presetChipActive,
-                      ]}>
-                      <Text
-                        style={[
-                          styles.presetChipText,
-                          active && styles.presetChipTextActive,
-                        ]}>
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-              <View style={styles.guardRowSpaced}>
-                <Text style={styles.settingDesc}>Installed apps access</Text>
-                <Switch
-                  value={alarmState.installedAppsConsent}
-                  onValueChange={val => {
-                    if (val) {
-                      handleGrantInstalledAppsAccess();
-                    } else {
-                      handleRevokeInstalledAppsAccess();
-                    }
-                  }}
-                  trackColor={{
-                    false: theme.switchTrackOff,
-                    true: theme.accent,
-                  }}
-                  thumbColor={theme.switchThumb}
-                />
+              <View style={styles.toneBtnRow}>
+                <Pressable
+                  onPress={openToneModal}
+                  style={({ pressed }) => [
+                    styles.tonePrimaryBtn,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={styles.tonePrimaryBtnText}>
+                    Default Ringtones
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={handlePickCustomTone}
+                  style={({ pressed }) => [
+                    styles.toneSecondaryBtn,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={styles.toneSecondaryBtnText}>Custom Tone</Text>
+                </Pressable>
               </View>
             </View>
 
@@ -1381,6 +1564,32 @@ function MainScreen() {
                 />
               </View>
             </View>
+
+            <View style={styles.settingCard}>
+              <View style={styles.guardRow}>
+                <View style={styles.guardLabelWrap}>
+                  <Text style={styles.settingTitle}>Installed Apps Access</Text>
+                  <Text style={styles.settingDesc}>
+                    Required when opening the full app picker to add apps.
+                  </Text>
+                </View>
+                <Switch
+                  value={alarmState.installedAppsConsent}
+                  onValueChange={val => {
+                    if (val) {
+                      handleGrantConsentAndOpenPicker();
+                    } else {
+                      handleRevokeInstalledAppsAccess();
+                    }
+                  }}
+                  trackColor={{
+                    false: theme.switchTrackOff,
+                    true: theme.accent,
+                  }}
+                  thumbColor={theme.switchThumb}
+                />
+              </View>
+            </View>
           </ScrollView>
         )}
 
@@ -1423,8 +1632,7 @@ function MainScreen() {
                 <View style={styles.centerBox}>
                   <Text style={styles.emptyTitle}>No alarms triggered yet</Text>
                   <Text style={styles.emptyText}>
-                    Select one or more apps in the Apps tab, or tap Test Alarm
-                    above.
+                    Select apps with "+ Select Apps", or tap Test Alarm above.
                   </Text>
                 </View>
               }
@@ -1437,7 +1645,7 @@ function MainScreen() {
       <View style={styles.tabBar}>
         <TabButton
           label="Apps"
-          badge={alarmState.selectedPackages.length}
+          badge={myApps.length}
           active={activeTab === 'apps'}
           onPress={() => setActiveTab('apps')}
           styles={styles}
@@ -1704,6 +1912,52 @@ function createStyles(t: ThemePalette) {
       backgroundColor: t.backdrop,
       justifyContent: 'flex-end',
     },
+    centerModalBackdrop: {
+      flex: 1,
+      backgroundColor: t.backdrop,
+      justifyContent: 'center',
+      paddingHorizontal: 22,
+    },
+    consentDialog: {
+      backgroundColor: t.surface,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: t.border,
+      padding: 20,
+    },
+    consentBadge: {
+      alignSelf: 'flex-start',
+      backgroundColor: t.accentBg,
+      color: t.accentText,
+      fontSize: 11,
+      fontWeight: '800',
+      letterSpacing: 0.7,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 999,
+    },
+    consentTitle: {
+      color: t.text,
+      fontSize: 19,
+      fontWeight: '800',
+      marginTop: 12,
+    },
+    consentDesc: {
+      color: t.textSecondary,
+      fontSize: 13,
+      lineHeight: 19,
+      marginTop: 8,
+    },
+    consentActions: {
+      flexDirection: 'row',
+      gap: 10,
+      marginTop: 18,
+    },
+    consentBtnFlex: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 11,
+    },
     modalSheet: {
       backgroundColor: t.surface,
       borderTopLeftRadius: 22,
@@ -1739,6 +1993,61 @@ function createStyles(t: ThemePalette) {
       color: '#FFFFFF',
       fontSize: 13,
       fontWeight: '700',
+    },
+    modalSecondaryBtn: {
+      backgroundColor: t.surfaceAlt,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 10,
+    },
+    modalSecondaryText: {
+      color: t.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    pickerRoot: {
+      flex: 1,
+      backgroundColor: t.bg,
+    },
+    pickerHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 16,
+      paddingBottom: 10,
+      gap: 10,
+    },
+    pickerFooter: {
+      paddingHorizontal: 16,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+      backgroundColor: t.surface,
+    },
+    savePickerBtn: {
+      backgroundColor: t.accent,
+      borderRadius: 14,
+      paddingVertical: 13,
+      alignItems: 'center',
+    },
+    checkBox: {
+      width: 24,
+      height: 24,
+      borderRadius: 7,
+      borderWidth: 2,
+      borderColor: t.chipBorder,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: t.chipBg,
+    },
+    checkBoxChecked: {
+      backgroundColor: t.accent,
+      borderColor: t.accent,
+    },
+    checkMark: {
+      color: '#FFFFFF',
+      fontSize: 14,
+      fontWeight: '800',
     },
     statusDot: {
       width: 8,
@@ -1817,6 +2126,116 @@ function createStyles(t: ThemePalette) {
     tabFill: {
       flex: 1,
     },
+    mainListBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 18,
+      paddingVertical: 6,
+    },
+    mainListHeading: {
+      color: t.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    chooseAppsBtn: {
+      backgroundColor: t.accentBg,
+      borderWidth: 1,
+      borderColor: t.accent,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+    },
+    chooseAppsBtnText: {
+      color: t.accentText,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    customToneCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      marginHorizontal: 16,
+      marginBottom: 12,
+      padding: 12,
+      borderRadius: 14,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    toneSectionLabel: {
+      color: t.textMuted,
+      fontSize: 12,
+      fontWeight: '700',
+      paddingHorizontal: 18,
+      marginBottom: 8,
+    },
+    radioOuter: {
+      width: 20,
+      height: 20,
+      borderRadius: 10,
+      borderWidth: 2,
+      borderColor: t.chipBorder,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    radioOuterActive: {
+      borderColor: t.accent,
+    },
+    radioInner: {
+      width: 10,
+      height: 10,
+      borderRadius: 5,
+      backgroundColor: t.accent,
+    },
+    previewBtn: {
+      backgroundColor: t.surfaceAlt,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+    },
+    previewBtnActive: {
+      backgroundColor: t.accent,
+    },
+    previewBtnText: {
+      color: t.textSecondary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    previewBtnTextActive: {
+      color: '#FFFFFF',
+    },
+    toneBtnRow: {
+      flexDirection: 'row',
+      gap: 10,
+      marginTop: 12,
+    },
+    tonePrimaryBtn: {
+      flex: 1,
+      backgroundColor: t.accentBg,
+      borderWidth: 1,
+      borderColor: t.accent,
+      paddingVertical: 10,
+      borderRadius: 10,
+      alignItems: 'center',
+    },
+    tonePrimaryBtnText: {
+      color: t.accentText,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    toneSecondaryBtn: {
+      flex: 1,
+      backgroundColor: t.surfaceAlt,
+      paddingVertical: 10,
+      borderRadius: 10,
+      alignItems: 'center',
+    },
+    toneSecondaryBtnText: {
+      color: t.text,
+      fontSize: 13,
+      fontWeight: '700',
+    },
     searchRow: {
       flexDirection: 'row',
       paddingHorizontal: 16,
@@ -1875,6 +2294,27 @@ function createStyles(t: ThemePalette) {
       paddingHorizontal: 16,
       paddingBottom: 16,
       gap: 8,
+    },
+    emptyListFill: {
+      flexGrow: 1,
+      justifyContent: 'center',
+      padding: 20,
+    },
+    emptyCard: {
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 18,
+      padding: 22,
+      alignItems: 'center',
+      gap: 10,
+    },
+    emptyActionBtn: {
+      backgroundColor: t.accent,
+      borderRadius: 12,
+      paddingHorizontal: 20,
+      paddingVertical: 11,
+      marginTop: 6,
     },
     appRow: {
       flexDirection: 'row',
@@ -1936,17 +2376,6 @@ function createStyles(t: ThemePalette) {
     },
     schedulePillTextActive: {
       color: t.accentText,
-    },
-    modalSecondaryBtn: {
-      backgroundColor: t.surfaceAlt,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
-      borderRadius: 10,
-    },
-    modalSecondaryText: {
-      color: t.textSecondary,
-      fontSize: 13,
-      fontWeight: '700',
     },
     scheduleToggleBox: {
       flexDirection: 'row',
@@ -2011,82 +2440,6 @@ function createStyles(t: ThemePalette) {
       fontSize: 15,
       fontWeight: '800',
     },
-    customLimitRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      marginTop: 12,
-    },
-    revokeBtn: {
-      marginTop: 14,
-      paddingVertical: 11,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: t.border,
-      alignItems: 'center',
-    },
-    revokeBtnText: {
-      color: t.accentText,
-      fontSize: 13,
-      fontWeight: '700',
-    },
-    consentContainer: {
-      padding: 16,
-    },
-    consentCard: {
-      backgroundColor: t.surface,
-      borderWidth: 1,
-      borderColor: t.border,
-      borderRadius: 18,
-      padding: 18,
-    },
-    consentBadge: {
-      alignSelf: 'flex-start',
-      backgroundColor: t.accentBg,
-      color: t.accentText,
-      fontSize: 11,
-      fontWeight: '800',
-      letterSpacing: 0.7,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: 999,
-    },
-    consentTitle: {
-      color: t.text,
-      fontSize: 19,
-      fontWeight: '800',
-      marginTop: 12,
-    },
-    consentDesc: {
-      color: t.textSecondary,
-      fontSize: 13,
-      lineHeight: 19,
-      marginTop: 6,
-    },
-    consentLabel: {
-      color: t.text,
-      fontSize: 14,
-      fontWeight: '700',
-      marginTop: 16,
-    },
-    listFooterBtn: {
-      paddingVertical: 12,
-      alignItems: 'center',
-    },
-    listFooterText: {
-      color: t.accentText,
-      fontSize: 12,
-      fontWeight: '700',
-    },
-    guardRowSpaced: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginTop: 14,
-      paddingTop: 12,
-      borderTopWidth: 1,
-      borderTopColor: t.border,
-    },
     centerBox: {
       flex: 1,
       alignItems: 'center',
@@ -2103,6 +2456,7 @@ function createStyles(t: ThemePalette) {
       color: t.textMuted,
       fontSize: 13,
       textAlign: 'center',
+      lineHeight: 19,
     },
     settingsScroll: {
       paddingHorizontal: 16,
