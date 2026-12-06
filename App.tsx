@@ -15,6 +15,7 @@ import {
   Switch,
   Text,
   TextInput,
+  useColorScheme,
   View,
 } from 'react-native';
 import {
@@ -25,22 +26,109 @@ import {
   AlarmHistoryItem,
   AlarmNative,
   AlarmState,
+  AppSchedule,
   InstalledApp,
   PermissionStatus,
+  ThemeMode,
 } from './src/native/AlarmNative';
 
 type TabKey = 'apps' | 'settings' | 'history';
 type AppFilter = 'all' | 'user' | 'selected';
 
+interface ThemePalette {
+  bg: string;
+  surface: string;
+  surfaceAlt: string;
+  border: string;
+  text: string;
+  textSecondary: string;
+  textMuted: string;
+  accent: string;
+  accentText: string;
+  accentBg: string;
+  switchTrackOff: string;
+  switchThumb: string;
+  chipBg: string;
+  chipBorder: string;
+  grantedBg: string;
+  grantedText: string;
+  bannerBg: string;
+  bannerBorder: string;
+  backdrop: string;
+}
+
+const DARK_PALETTE: ThemePalette = {
+  bg: '#090D16',
+  surface: '#111827',
+  surfaceAlt: '#1E293B',
+  border: '#1F2937',
+  text: '#F8FAFC',
+  textSecondary: '#CBD5E1',
+  textMuted: '#94A3B8',
+  accent: '#FF3B5C',
+  accentText: '#FF758F',
+  accentBg: '#2B121D',
+  switchTrackOff: '#334155',
+  switchThumb: '#F8FAFC',
+  chipBg: '#0F172A',
+  chipBorder: '#334155',
+  grantedBg: '#14532D',
+  grantedText: '#86EFAC',
+  bannerBg: '#2B121D',
+  bannerBorder: '#FF4D6D',
+  backdrop: 'rgba(2, 6, 23, 0.72)',
+};
+
+const LIGHT_PALETTE: ThemePalette = {
+  bg: '#F1F5F9',
+  surface: '#FFFFFF',
+  surfaceAlt: '#E2E8F0',
+  border: '#E2E8F0',
+  text: '#0F172A',
+  textSecondary: '#334155',
+  textMuted: '#64748B',
+  accent: '#E11D48',
+  accentText: '#BE123C',
+  accentBg: '#FFE4E6',
+  switchTrackOff: '#CBD5E1',
+  switchThumb: '#FFFFFF',
+  chipBg: '#F8FAFC',
+  chipBorder: '#CBD5E1',
+  grantedBg: '#DCFCE7',
+  grantedText: '#166534',
+  bannerBg: '#FFE4E6',
+  bannerBorder: '#FB7185',
+  backdrop: 'rgba(15, 23, 42, 0.45)',
+};
+
 const SNOOZE_OPTIONS = [1, 3, 5, 10, 15];
 const VOLUME_PRESETS = [25, 50, 75, 100];
+const THEME_OPTIONS: { key: ThemeMode; label: string }[] = [
+  { key: 'system', label: 'System' },
+  { key: 'dark', label: 'Dark' },
+  { key: 'light', label: 'Light' },
+];
+
+const SCHEDULE_PRESETS = [
+  { label: 'Night (10 PM–7 AM)', startMinutes: 22 * 60, endMinutes: 7 * 60 },
+  { label: 'Work (9 AM–6 PM)', startMinutes: 9 * 60, endMinutes: 18 * 60 },
+  { label: 'Evening (6 PM–11 PM)', startMinutes: 18 * 60, endMinutes: 23 * 60 },
+];
+
+const DEFAULT_SCHEDULE: AppSchedule = {
+  enabled: false,
+  startMinutes: 22 * 60,
+  endMinutes: 7 * 60,
+};
 
 const DEFAULT_STATE: AlarmState = {
   monitoringEnabled: true,
   selectedPackages: [],
+  appSchedules: {},
   volumePercent: 100,
   snoozeMinutes: 5,
   vibrateEnabled: true,
+  themeMode: 'dark',
   isRinging: false,
   snoozeUntilMs: 0,
   activeAlarm: null,
@@ -67,10 +155,18 @@ function formatTime(timestamp: number): string {
   }
 }
 
+function formatMinutesOfDay(totalMinutes: number): string {
+  const norm = ((totalMinutes % 1440) + 1440) % 1440;
+  const h24 = Math.floor(norm / 60);
+  const mins = norm % 60;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${mins.toString().padStart(2, '0')} ${period}`;
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="light-content" />
       <MainScreen />
     </SafeAreaProvider>
   );
@@ -78,6 +174,7 @@ export default function App() {
 
 function MainScreen() {
   const insets = useSafeAreaInsets();
+  const systemScheme = useColorScheme();
   const [activeTab, setActiveTab] = useState<TabKey>('apps');
   const [alarmState, setAlarmState] = useState<AlarmState>(DEFAULT_STATE);
   const [permissions, setPermissions] =
@@ -88,6 +185,16 @@ function MainScreen() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [appFilter, setAppFilter] = useState<AppFilter>('all');
   const [showAllPermissions, setShowAllPermissions] = useState<boolean>(false);
+  const [scheduleApp, setScheduleApp] = useState<InstalledApp | null>(null);
+  const [scheduleDraft, setScheduleDraft] =
+    useState<AppSchedule>(DEFAULT_SCHEDULE);
+
+  const isDark =
+    alarmState.themeMode === 'system'
+      ? systemScheme !== 'light'
+      : alarmState.themeMode === 'dark';
+  const theme = isDark ? DARK_PALETTE : LIGHT_PALETTE;
+  const styles = useMemo(() => createStyles(theme), [theme]);
 
   const refreshStatusAndHistory = useCallback(async () => {
     if (!AlarmNative.isAvailable()) return;
@@ -234,12 +341,18 @@ function MainScreen() {
 
   const handleTestAlarm = async () => {
     try {
-      if (!permissions.postNotificationsGranted && Number(Platform.Version) >= 33) {
+      if (
+        !permissions.postNotificationsGranted &&
+        Number(Platform.Version) >= 33
+      ) {
         await handleRequestNotificationPermission();
       }
       await AlarmNative.testAlarm();
     } catch (err: any) {
-      Alert.alert('Test Alarm Failed', err?.message ?? 'Unable to start alarm.');
+      Alert.alert(
+        'Test Alarm Failed',
+        err?.message ?? 'Unable to start alarm.',
+      );
     }
   };
 
@@ -255,8 +368,10 @@ function MainScreen() {
     volumePercent?: number;
     snoozeMinutes?: number;
     vibrateEnabled?: boolean;
+    themeMode?: ThemeMode;
   }) => {
     setAlarmState(prev => ({ ...prev, ...patch }));
+    if (!AlarmNative.isAvailable()) return;
     try {
       const synced = await AlarmNative.updateSettings(patch);
       setAlarmState(synced);
@@ -265,9 +380,55 @@ function MainScreen() {
     }
   };
 
+  const handleQuickToggleTheme = () => {
+    handleUpdateSettings({ themeMode: isDark ? 'light' : 'dark' });
+  };
+
   const handleClearHistory = async () => {
     await AlarmNative.clearHistory();
     setHistory([]);
+  };
+
+  const openAppScheduleModal = (app: InstalledApp) => {
+    const existing = alarmState.appSchedules[app.packageName];
+    setScheduleDraft(existing ? { ...existing } : { ...DEFAULT_SCHEDULE });
+    setScheduleApp(app);
+  };
+
+  const handlePickTime = async (field: 'startMinutes' | 'endMinutes') => {
+    if (!AlarmNative.isAvailable()) return;
+    try {
+      const picked = await AlarmNative.openTimePicker(scheduleDraft[field]);
+      if (picked >= 0) {
+        setScheduleDraft(prev => ({ ...prev, [field]: picked }));
+      }
+    } catch (err) {
+      console.warn('Time picker failed', err);
+    }
+  };
+
+  const handleSaveAppSchedule = async () => {
+    if (!scheduleApp) return;
+    const pkg = scheduleApp.packageName;
+    const nextSchedule = { ...scheduleDraft };
+    setAlarmState(prev => ({
+      ...prev,
+      appSchedules: { ...prev.appSchedules, [pkg]: nextSchedule },
+    }));
+    setScheduleApp(null);
+    if (!AlarmNative.isAvailable()) return;
+    try {
+      const synced = await AlarmNative.setAppSchedule(
+        pkg,
+        nextSchedule.enabled,
+        nextSchedule.startMinutes,
+        nextSchedule.endMinutes,
+      );
+      setAlarmState(synced);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message ?? 'Could not save app time frame.');
+      refreshStatusAndHistory();
+    }
   };
 
   return (
@@ -276,6 +437,8 @@ function MainScreen() {
         styles.root,
         { paddingTop: insets.top + 8, paddingBottom: insets.bottom },
       ]}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+
       {/* Header */}
       <View style={styles.header}>
         <View>
@@ -288,14 +451,26 @@ function MainScreen() {
               : 'Alarm monitoring paused'}
           </Text>
         </View>
-        <Pressable
-          onPress={handleTestAlarm}
-          style={({ pressed }) => [
-            styles.testButton,
-            pressed && styles.pressed,
-          ]}>
-          <Text style={styles.testButtonText}>Test Alarm</Text>
-        </Pressable>
+        <View style={styles.headerActions}>
+          <Pressable
+            onPress={handleQuickToggleTheme}
+            style={({ pressed }) => [
+              styles.themeToggleBtn,
+              pressed && styles.pressed,
+            ]}>
+            <Text style={styles.themeToggleText}>
+              {isDark ? 'Light' : 'Dark'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={handleTestAlarm}
+            style={({ pressed }) => [
+              styles.testButton,
+              pressed && styles.pressed,
+            ]}>
+            <Text style={styles.testButtonText}>Test Alarm</Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Active Ringing / Snooze Banner */}
@@ -344,8 +519,8 @@ function MainScreen() {
           <Switch
             value={alarmState.monitoringEnabled}
             onValueChange={handleToggleMonitoring}
-            trackColor={{ false: '#334155', true: '#FF3B5C' }}
-            thumbColor="#F8FAFC"
+            trackColor={{ false: theme.switchTrackOff, true: theme.accent }}
+            thumbColor={theme.switchThumb}
           />
         </View>
 
@@ -406,6 +581,7 @@ function MainScreen() {
                 granted={permissions.notificationListenerEnabled}
                 actionLabel="Enable"
                 onPress={() => AlarmNative.openNotificationListenerSettings()}
+                styles={styles}
               />
               <PermissionRow
                 label="Alarm Notifications"
@@ -413,6 +589,7 @@ function MainScreen() {
                 granted={permissions.postNotificationsGranted}
                 actionLabel="Allow"
                 onPress={handleRequestNotificationPermission}
+                styles={styles}
               />
               <PermissionRow
                 label="Full-Screen Intent"
@@ -420,6 +597,7 @@ function MainScreen() {
                 granted={permissions.fullScreenIntentGranted}
                 actionLabel="Allow"
                 onPress={() => AlarmNative.openFullScreenIntentSettings()}
+                styles={styles}
               />
               <PermissionRow
                 label="Unrestricted Battery"
@@ -427,8 +605,150 @@ function MainScreen() {
                 granted={permissions.batteryOptimizationIgnored}
                 actionLabel="Exempt"
                 onPress={() => AlarmNative.openBatteryOptimizationSettings()}
+                styles={styles}
               />
             </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Per-App Time Frame Modal */}
+      <Modal
+        visible={Boolean(scheduleApp)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setScheduleApp(null)}>
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setScheduleApp(null)}>
+          <Pressable
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(20, insets.bottom + 12) },
+            ]}
+            onPress={() => {}}>
+            <View style={styles.modalHeader}>
+              <View style={styles.guardLabelWrap}>
+                <Text style={styles.modalTitle} numberOfLines={1}>
+                  Time Frame · {scheduleApp?.appName ?? ''}
+                </Text>
+                <Text style={styles.modalSub}>
+                  Alarm rings only within this daily time window
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setScheduleApp(null)}
+                style={styles.modalSecondaryBtn}>
+                <Text style={styles.modalSecondaryText}>Cancel</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.scheduleToggleBox}>
+              <View style={styles.guardLabelWrap}>
+                <Text style={styles.permLabel}>Limit to custom time frame</Text>
+                <Text style={styles.permDetail}>
+                  {scheduleDraft.enabled
+                    ? 'Active only between Start and End time'
+                    : 'Off — rings anytime (24/7)'}
+                </Text>
+              </View>
+              <Switch
+                value={scheduleDraft.enabled}
+                onValueChange={val =>
+                  setScheduleDraft(prev => ({ ...prev, enabled: val }))
+                }
+                trackColor={{
+                  false: theme.switchTrackOff,
+                  true: theme.accent,
+                }}
+                thumbColor={theme.switchThumb}
+              />
+            </View>
+
+            {scheduleDraft.enabled && (
+              <View style={styles.scheduleSection}>
+                <View style={styles.timeBoxRow}>
+                  <Pressable
+                    onPress={() => handlePickTime('startMinutes')}
+                    style={({ pressed }) => [
+                      styles.timeBox,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.timeBoxLabel}>Start Time</Text>
+                    <Text style={styles.timeBoxValue}>
+                      {formatMinutesOfDay(scheduleDraft.startMinutes)}
+                    </Text>
+                    <Text style={styles.timeBoxHint}>Tap to change</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => handlePickTime('endMinutes')}
+                    style={({ pressed }) => [
+                      styles.timeBox,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.timeBoxLabel}>End Time</Text>
+                    <Text style={styles.timeBoxValue}>
+                      {formatMinutesOfDay(scheduleDraft.endMinutes)}
+                    </Text>
+                    <Text style={styles.timeBoxHint}>Tap to change</Text>
+                  </Pressable>
+                </View>
+
+                <Text style={styles.scheduleSummaryNote}>
+                  {scheduleDraft.startMinutes === scheduleDraft.endMinutes
+                    ? 'Same start and end time means active all day (24h).'
+                    : scheduleDraft.startMinutes > scheduleDraft.endMinutes
+                    ? `Overnight: rings from ${formatMinutesOfDay(
+                        scheduleDraft.startMinutes,
+                      )} until ${formatMinutesOfDay(
+                        scheduleDraft.endMinutes,
+                      )} next morning.`
+                    : `Daily: rings from ${formatMinutesOfDay(
+                        scheduleDraft.startMinutes,
+                      )} until ${formatMinutesOfDay(scheduleDraft.endMinutes)}.`}
+                </Text>
+
+                <View style={styles.chipWrap}>
+                  {SCHEDULE_PRESETS.map(preset => {
+                    const active =
+                      scheduleDraft.startMinutes === preset.startMinutes &&
+                      scheduleDraft.endMinutes === preset.endMinutes;
+                    return (
+                      <Pressable
+                        key={preset.label}
+                        onPress={() =>
+                          setScheduleDraft(prev => ({
+                            ...prev,
+                            startMinutes: preset.startMinutes,
+                            endMinutes: preset.endMinutes,
+                          }))
+                        }
+                        style={[
+                          styles.presetChip,
+                          active && styles.presetChipActive,
+                        ]}>
+                        <Text
+                          style={[
+                            styles.presetChipText,
+                            active && styles.presetChipTextActive,
+                          ]}>
+                          {preset.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            <Pressable
+              onPress={handleSaveAppSchedule}
+              style={({ pressed }) => [
+                styles.saveScheduleBtn,
+                pressed && styles.pressed,
+              ]}>
+              <Text style={styles.saveScheduleText}>Save Time Frame</Text>
+            </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
@@ -442,7 +762,7 @@ function MainScreen() {
                 value={searchQuery}
                 onChangeText={setSearchQuery}
                 placeholder="Search installed apps..."
-                placeholderTextColor="#64748B"
+                placeholderTextColor={theme.textMuted}
                 style={styles.searchInput}
                 autoCorrect={false}
               />
@@ -461,22 +781,25 @@ function MainScreen() {
                 label={`All (${apps.length})`}
                 active={appFilter === 'all'}
                 onPress={() => setAppFilter('all')}
+                styles={styles}
               />
               <FilterChip
                 label={`Selected (${alarmState.selectedPackages.length})`}
                 active={appFilter === 'selected'}
                 onPress={() => setAppFilter('selected')}
+                styles={styles}
               />
               <FilterChip
                 label="User Apps"
                 active={appFilter === 'user'}
                 onPress={() => setAppFilter('user')}
+                styles={styles}
               />
             </View>
 
             {loadingApps ? (
               <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#FF3B5C" />
+                <ActivityIndicator size="large" color={theme.accent} />
                 <Text style={styles.emptyText}>Loading installed apps...</Text>
               </View>
             ) : (
@@ -488,6 +811,8 @@ function MainScreen() {
                 maxToRenderPerBatch={20}
                 renderItem={({ item }) => {
                   const isSelected = selectedSet.has(item.packageName);
+                  const schedule = alarmState.appSchedules[item.packageName];
+                  const hasSchedule = Boolean(schedule?.enabled);
                   return (
                     <Pressable
                       onPress={() =>
@@ -514,13 +839,42 @@ function MainScreen() {
                           {item.appName}
                         </Text>
                       </View>
+                      {isSelected && (
+                        <Pressable
+                          onPress={e => {
+                            e.stopPropagation();
+                            openAppScheduleModal(item);
+                          }}
+                          style={({ pressed }) => [
+                            styles.schedulePill,
+                            hasSchedule && styles.schedulePillActive,
+                            pressed && styles.pressed,
+                          ]}>
+                          <Text
+                            style={[
+                              styles.schedulePillText,
+                              hasSchedule && styles.schedulePillTextActive,
+                            ]}>
+                            {hasSchedule && schedule
+                              ? `${formatMinutesOfDay(
+                                  schedule.startMinutes,
+                                )} – ${formatMinutesOfDay(
+                                  schedule.endMinutes,
+                                )}`
+                              : '24/7'}
+                          </Text>
+                        </Pressable>
+                      )}
                       <Switch
                         value={isSelected}
                         onValueChange={val =>
                           handleToggleApp(item.packageName, val)
                         }
-                        trackColor={{ false: '#334155', true: '#FF3B5C' }}
-                        thumbColor="#F8FAFC"
+                        trackColor={{
+                          false: theme.switchTrackOff,
+                          true: theme.accent,
+                        }}
+                        thumbColor={theme.switchThumb}
                       />
                     </Pressable>
                   );
@@ -540,6 +894,46 @@ function MainScreen() {
 
         {activeTab === 'settings' && (
           <ScrollView contentContainerStyle={styles.settingsScroll}>
+            <View style={styles.settingCard}>
+              <View style={styles.settingHeader}>
+                <Text style={styles.settingTitle}>App Theme</Text>
+                <Text style={styles.settingValue}>
+                  {alarmState.themeMode === 'system'
+                    ? 'System'
+                    : alarmState.themeMode === 'light'
+                    ? 'Light'
+                    : 'Dark'}
+                </Text>
+              </View>
+              <Text style={styles.settingDesc}>
+                Choose Dark, Light, or automatically match your phone theme.
+              </Text>
+              <View style={styles.chipWrap}>
+                {THEME_OPTIONS.map(opt => {
+                  const active = alarmState.themeMode === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      onPress={() =>
+                        handleUpdateSettings({ themeMode: opt.key })
+                      }
+                      style={[
+                        styles.presetChip,
+                        active && styles.presetChipActive,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          active && styles.presetChipTextActive,
+                        ]}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
             <View style={styles.settingCard}>
               <View style={styles.settingHeader}>
                 <Text style={styles.settingTitle}>Alarm Volume</Text>
@@ -584,7 +978,10 @@ function MainScreen() {
                 <Pressable
                   onPress={() =>
                     handleUpdateSettings({
-                      volumePercent: Math.min(100, alarmState.volumePercent + 10),
+                      volumePercent: Math.min(
+                        100,
+                        alarmState.volumePercent + 10,
+                      ),
                     })
                   }
                   style={styles.stepBtn}>
@@ -640,8 +1037,11 @@ function MainScreen() {
                   onValueChange={val =>
                     handleUpdateSettings({ vibrateEnabled: val })
                   }
-                  trackColor={{ false: '#334155', true: '#FF3B5C' }}
-                  thumbColor="#F8FAFC"
+                  trackColor={{
+                    false: theme.switchTrackOff,
+                    true: theme.accent,
+                  }}
+                  thumbColor={theme.switchThumb}
                 />
               </View>
             </View>
@@ -704,22 +1104,27 @@ function MainScreen() {
           badge={alarmState.selectedPackages.length}
           active={activeTab === 'apps'}
           onPress={() => setActiveTab('apps')}
+          styles={styles}
         />
         <TabButton
           label="Settings"
           active={activeTab === 'settings'}
           onPress={() => setActiveTab('settings')}
+          styles={styles}
         />
         <TabButton
           label="History"
           badge={history.length}
           active={activeTab === 'history'}
           onPress={() => setActiveTab('history')}
+          styles={styles}
         />
       </View>
     </View>
   );
 }
+
+type AppStyles = ReturnType<typeof createStyles>;
 
 function PermissionRow({
   label,
@@ -727,12 +1132,14 @@ function PermissionRow({
   granted,
   actionLabel,
   onPress,
+  styles,
 }: {
   label: string;
   detail: string;
   granted: boolean;
   actionLabel: string;
   onPress: () => void;
+  styles: AppStyles;
 }) {
   return (
     <View style={styles.permRow}>
@@ -762,10 +1169,12 @@ function FilterChip({
   label,
   active,
   onPress,
+  styles,
 }: {
   label: string;
   active: boolean;
   onPress: () => void;
+  styles: AppStyles;
 }) {
   return (
     <Pressable
@@ -784,11 +1193,13 @@ function TabButton({
   badge,
   active,
   onPress,
+  styles,
 }: {
   label: string;
   badge?: number;
   active: boolean;
   onPress: () => void;
+  styles: AppStyles;
 }) {
   return (
     <Pressable
@@ -802,535 +1213,644 @@ function TabButton({
   );
 }
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: '#090D16',
-  },
-  pressed: {
-    opacity: 0.78,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingBottom: 8,
-  },
-  headerTitle: {
-    color: '#F8FAFC',
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.3,
-  },
-  headerSubtitle: {
-    color: '#94A3B8',
-    fontSize: 12,
-    marginTop: 1,
-  },
-  testButton: {
-    backgroundColor: '#FF3B5C',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 12,
-  },
-  testButtonText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  activeBanner: {
-    marginHorizontal: 16,
-    marginBottom: 10,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: '#2B121D',
-    borderWidth: 1,
-    borderColor: '#FF4D6D',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  activeBannerTextWrap: {
-    flex: 1,
-  },
-  activeBannerTag: {
-    color: '#FF758F',
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-  },
-  activeBannerTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 2,
-  },
-  activeBannerSub: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  activeBannerActions: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  bannerSnoozeBtn: {
-    backgroundColor: '#1E293B',
-    borderWidth: 1,
-    borderColor: '#475569',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  bannerSnoozeText: {
-    color: '#E2E8F0',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  bannerDismissBtn: {
-    backgroundColor: '#FF3B5C',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  bannerDismissText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  guardCard: {
-    marginHorizontal: 16,
-    marginBottom: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 14,
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1F2937',
-  },
-  guardRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  guardLabelWrap: {
-    flex: 1,
-  },
-  guardTitle: {
-    color: '#F1F5F9',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  guardSubtitle: {
-    color: '#94A3B8',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  permSummaryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 6,
-    paddingTop: 7,
-    borderTopWidth: 1,
-    borderTopColor: '#1F2937',
-    gap: 8,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.72)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: '#111827',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    borderTopWidth: 1,
-    borderColor: '#1F2937',
-    paddingHorizontal: 16,
-    paddingTop: 16,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  modalTitle: {
-    color: '#F8FAFC',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  modalSub: {
-    color: '#94A3B8',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  modalCloseBtn: {
-    backgroundColor: '#FF3B5C',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 10,
-  },
-  modalCloseText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  dotOk: {
-    backgroundColor: '#22C55E',
-  },
-  dotWarn: {
-    backgroundColor: '#F59E0B',
-  },
-  permSummaryText: {
-    flex: 1,
-    color: '#CBD5E1',
-    fontSize: 12,
-  },
-  permToggleLink: {
-    color: '#FF758F',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  permList: {
-    marginTop: 10,
-    gap: 8,
-  },
-  permRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#0F172A',
-    borderRadius: 12,
-    padding: 10,
-    gap: 10,
-  },
-  permInfo: {
-    flex: 1,
-  },
-  permLabel: {
-    color: '#F1F5F9',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  permDetail: {
-    color: '#64748B',
-    fontSize: 11,
-    marginTop: 1,
-  },
-  permGrantedPill: {
-    backgroundColor: '#14532D',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  permGrantedText: {
-    color: '#86EFAC',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  permActionBtn: {
-    backgroundColor: '#1E293B',
-    borderWidth: 1,
-    borderColor: '#FF4D6D',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  permActionText: {
-    color: '#FF758F',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  contentArea: {
-    flex: 1,
-  },
-  tabFill: {
-    flex: 1,
-  },
-  searchRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
-    gap: 8,
-    marginBottom: 8,
-  },
-  searchInput: {
-    flex: 1,
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1F2937',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    color: '#F8FAFC',
-    fontSize: 14,
-  },
-  refreshBtn: {
-    backgroundColor: '#1E293B',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-  },
-  refreshBtnText: {
-    color: '#E2E8F0',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  filterRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
-    gap: 8,
-    marginBottom: 8,
-  },
-  filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1F2937',
-  },
-  filterChipActive: {
-    backgroundColor: '#2B121D',
-    borderColor: '#FF3B5C',
-  },
-  filterChipText: {
-    color: '#94A3B8',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  filterChipTextActive: {
-    color: '#FF758F',
-  },
-  listContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 16,
-    gap: 8,
-  },
-  appRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1F2937',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    gap: 10,
-  },
-  appRowSelected: {
-    borderColor: '#FF3B5C',
-    backgroundColor: '#1A1320',
-  },
-  appIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 9,
-  },
-  appIconFallback: {
-    width: 36,
-    height: 36,
-    borderRadius: 9,
-    backgroundColor: '#1E293B',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  appIconLetter: {
-    color: '#F8FAFC',
-    fontWeight: '700',
-    fontSize: 16,
-  },
-  appInfo: {
-    flex: 1,
-  },
-  appName: {
-    color: '#F1F5F9',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  centerBox: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 32,
-    gap: 8,
-  },
-  emptyTitle: {
-    color: '#E2E8F0',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  emptyText: {
-    color: '#64748B',
-    fontSize: 13,
-    textAlign: 'center',
-  },
-  settingsScroll: {
-    paddingHorizontal: 16,
-    paddingBottom: 20,
-    gap: 12,
-  },
-  settingCard: {
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1F2937',
-    borderRadius: 16,
-    padding: 16,
-  },
-  settingHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  settingTitle: {
-    color: '#F1F5F9',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  settingValue: {
-    color: '#FF758F',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  settingDesc: {
-    color: '#94A3B8',
-    fontSize: 12,
-    marginTop: 4,
-  },
-  stepperRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 14,
-    gap: 6,
-  },
-  stepBtn: {
-    backgroundColor: '#1E293B',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  stepBtnText: {
-    color: '#E2E8F0',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  presetRow: {
-    flexDirection: 'row',
-    gap: 6,
-    flex: 1,
-    justifyContent: 'center',
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 14,
-  },
-  presetChip: {
-    backgroundColor: '#0F172A',
-    borderWidth: 1,
-    borderColor: '#334155',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  presetChipActive: {
-    backgroundColor: '#2B121D',
-    borderColor: '#FF3B5C',
-  },
-  presetChipText: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  presetChipTextActive: {
-    color: '#FF758F',
-    fontWeight: '700',
-  },
-  historyHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-    paddingBottom: 8,
-  },
-  historyCount: {
-    color: '#94A3B8',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  clearLink: {
-    color: '#FF758F',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  historyCard: {
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1F2937',
-    borderRadius: 14,
-    padding: 14,
-  },
-  historyTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  historyApp: {
-    color: '#FF758F',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  historyTime: {
-    color: '#64748B',
-    fontSize: 11,
-  },
-  historyTitle: {
-    color: '#F1F5F9',
-    fontSize: 15,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  historyBody: {
-    color: '#94A3B8',
-    fontSize: 13,
-    marginTop: 3,
-  },
-  tabBar: {
-    flexDirection: 'row',
-    backgroundColor: '#111827',
-    borderTopWidth: 1,
-    borderTopColor: '#1F2937',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    gap: 8,
-  },
-  tabBtn: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: 12,
-  },
-  tabBtnActive: {
-    backgroundColor: '#1E293B',
-  },
-  tabBtnText: {
-    color: '#94A3B8',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  tabBtnTextActive: {
-    color: '#F8FAFC',
-    fontWeight: '700',
-  },
-});
+function createStyles(t: ThemePalette) {
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: t.bg,
+    },
+    pressed: {
+      opacity: 0.78,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 18,
+      paddingBottom: 8,
+    },
+    headerTitle: {
+      color: t.text,
+      fontSize: 22,
+      fontWeight: '800',
+      letterSpacing: -0.3,
+    },
+    headerSubtitle: {
+      color: t.textMuted,
+      fontSize: 12,
+      marginTop: 1,
+    },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    themeToggleBtn: {
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      paddingHorizontal: 11,
+      paddingVertical: 8,
+      borderRadius: 11,
+    },
+    themeToggleText: {
+      color: t.textSecondary,
+      fontWeight: '700',
+      fontSize: 12,
+    },
+    testButton: {
+      backgroundColor: t.accent,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      borderRadius: 12,
+    },
+    testButtonText: {
+      color: '#FFFFFF',
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    activeBanner: {
+      marginHorizontal: 16,
+      marginBottom: 10,
+      padding: 14,
+      borderRadius: 16,
+      backgroundColor: t.bannerBg,
+      borderWidth: 1,
+      borderColor: t.bannerBorder,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    activeBannerTextWrap: {
+      flex: 1,
+    },
+    activeBannerTag: {
+      color: t.accentText,
+      fontSize: 11,
+      fontWeight: '800',
+      letterSpacing: 0.8,
+    },
+    activeBannerTitle: {
+      color: t.text,
+      fontSize: 16,
+      fontWeight: '700',
+      marginTop: 2,
+    },
+    activeBannerSub: {
+      color: t.textSecondary,
+      fontSize: 12,
+      marginTop: 2,
+    },
+    activeBannerActions: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    bannerSnoozeBtn: {
+      backgroundColor: t.surfaceAlt,
+      borderWidth: 1,
+      borderColor: t.chipBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 10,
+    },
+    bannerSnoozeText: {
+      color: t.text,
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    bannerDismissBtn: {
+      backgroundColor: t.accent,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 10,
+    },
+    bannerDismissText: {
+      color: '#FFFFFF',
+      fontWeight: '700',
+      fontSize: 13,
+    },
+    guardCard: {
+      marginHorizontal: 16,
+      marginBottom: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 14,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    guardRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+    },
+    guardLabelWrap: {
+      flex: 1,
+    },
+    guardTitle: {
+      color: t.text,
+      fontSize: 15,
+      fontWeight: '700',
+    },
+    permSummaryRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginTop: 6,
+      paddingTop: 7,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+      gap: 8,
+    },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: t.backdrop,
+      justifyContent: 'flex-end',
+    },
+    modalSheet: {
+      backgroundColor: t.surface,
+      borderTopLeftRadius: 22,
+      borderTopRightRadius: 22,
+      borderTopWidth: 1,
+      borderColor: t.border,
+      paddingHorizontal: 16,
+      paddingTop: 16,
+    },
+    modalHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 8,
+    },
+    modalTitle: {
+      color: t.text,
+      fontSize: 18,
+      fontWeight: '800',
+    },
+    modalSub: {
+      color: t.textMuted,
+      fontSize: 12,
+      marginTop: 2,
+    },
+    modalCloseBtn: {
+      backgroundColor: t.accent,
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 10,
+    },
+    modalCloseText: {
+      color: '#FFFFFF',
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    statusDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+    },
+    dotOk: {
+      backgroundColor: '#22C55E',
+    },
+    dotWarn: {
+      backgroundColor: '#F59E0B',
+    },
+    permSummaryText: {
+      flex: 1,
+      color: t.textSecondary,
+      fontSize: 12,
+    },
+    permToggleLink: {
+      color: t.accentText,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    permList: {
+      marginTop: 10,
+      gap: 8,
+    },
+    permRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: t.chipBg,
+      borderRadius: 12,
+      padding: 10,
+      gap: 10,
+    },
+    permInfo: {
+      flex: 1,
+    },
+    permLabel: {
+      color: t.text,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    permDetail: {
+      color: t.textMuted,
+      fontSize: 11,
+      marginTop: 1,
+    },
+    permGrantedPill: {
+      backgroundColor: t.grantedBg,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 999,
+    },
+    permGrantedText: {
+      color: t.grantedText,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    permActionBtn: {
+      backgroundColor: t.surfaceAlt,
+      borderWidth: 1,
+      borderColor: t.accent,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 8,
+    },
+    permActionText: {
+      color: t.accentText,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    contentArea: {
+      flex: 1,
+    },
+    tabFill: {
+      flex: 1,
+    },
+    searchRow: {
+      flexDirection: 'row',
+      paddingHorizontal: 16,
+      gap: 8,
+      marginBottom: 8,
+    },
+    searchInput: {
+      flex: 1,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      color: t.text,
+      fontSize: 14,
+    },
+    refreshBtn: {
+      backgroundColor: t.surfaceAlt,
+      borderRadius: 12,
+      paddingHorizontal: 14,
+      justifyContent: 'center',
+    },
+    refreshBtnText: {
+      color: t.text,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    filterRow: {
+      flexDirection: 'row',
+      paddingHorizontal: 16,
+      gap: 8,
+      marginBottom: 8,
+    },
+    filterChip: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    filterChipActive: {
+      backgroundColor: t.accentBg,
+      borderColor: t.accent,
+    },
+    filterChipText: {
+      color: t.textMuted,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    filterChipTextActive: {
+      color: t.accentText,
+    },
+    listContent: {
+      paddingHorizontal: 16,
+      paddingBottom: 16,
+      gap: 8,
+    },
+    appRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      gap: 10,
+    },
+    appRowSelected: {
+      borderColor: t.accent,
+      backgroundColor: t.accentBg,
+    },
+    appIcon: {
+      width: 36,
+      height: 36,
+      borderRadius: 9,
+    },
+    appIconFallback: {
+      width: 36,
+      height: 36,
+      borderRadius: 9,
+      backgroundColor: t.surfaceAlt,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    appIconLetter: {
+      color: t.text,
+      fontWeight: '700',
+      fontSize: 16,
+    },
+    appInfo: {
+      flex: 1,
+    },
+    appName: {
+      color: t.text,
+      fontSize: 15,
+      fontWeight: '600',
+    },
+    schedulePill: {
+      backgroundColor: t.chipBg,
+      borderWidth: 1,
+      borderColor: t.chipBorder,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 999,
+    },
+    schedulePillActive: {
+      backgroundColor: t.surface,
+      borderColor: t.accent,
+    },
+    schedulePillText: {
+      color: t.textMuted,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    schedulePillTextActive: {
+      color: t.accentText,
+    },
+    modalSecondaryBtn: {
+      backgroundColor: t.surfaceAlt,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 10,
+    },
+    modalSecondaryText: {
+      color: t.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    scheduleToggleBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: t.chipBg,
+      borderRadius: 12,
+      padding: 12,
+      marginTop: 6,
+      gap: 10,
+    },
+    scheduleSection: {
+      marginTop: 12,
+    },
+    timeBoxRow: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    timeBox: {
+      flex: 1,
+      backgroundColor: t.chipBg,
+      borderWidth: 1,
+      borderColor: t.chipBorder,
+      borderRadius: 14,
+      padding: 12,
+      alignItems: 'center',
+    },
+    timeBoxLabel: {
+      color: t.textMuted,
+      fontSize: 11,
+      fontWeight: '700',
+      textTransform: 'uppercase',
+      letterSpacing: 0.6,
+    },
+    timeBoxValue: {
+      color: t.text,
+      fontSize: 20,
+      fontWeight: '800',
+      marginTop: 4,
+    },
+    timeBoxHint: {
+      color: t.accentText,
+      fontSize: 11,
+      fontWeight: '600',
+      marginTop: 3,
+    },
+    scheduleSummaryNote: {
+      color: t.textSecondary,
+      fontSize: 12,
+      marginTop: 10,
+      textAlign: 'center',
+    },
+    saveScheduleBtn: {
+      backgroundColor: t.accent,
+      borderRadius: 14,
+      paddingVertical: 13,
+      alignItems: 'center',
+      marginTop: 16,
+    },
+    saveScheduleText: {
+      color: '#FFFFFF',
+      fontSize: 15,
+      fontWeight: '800',
+    },
+    centerBox: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 32,
+      gap: 8,
+    },
+    emptyTitle: {
+      color: t.text,
+      fontSize: 16,
+      fontWeight: '700',
+    },
+    emptyText: {
+      color: t.textMuted,
+      fontSize: 13,
+      textAlign: 'center',
+    },
+    settingsScroll: {
+      paddingHorizontal: 16,
+      paddingBottom: 20,
+      gap: 12,
+    },
+    settingCard: {
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 16,
+      padding: 16,
+    },
+    settingHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    settingTitle: {
+      color: t.text,
+      fontSize: 16,
+      fontWeight: '700',
+    },
+    settingValue: {
+      color: t.accentText,
+      fontSize: 15,
+      fontWeight: '800',
+    },
+    settingDesc: {
+      color: t.textMuted,
+      fontSize: 12,
+      marginTop: 4,
+    },
+    stepperRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 14,
+      gap: 6,
+    },
+    stepBtn: {
+      backgroundColor: t.surfaceAlt,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderRadius: 10,
+    },
+    stepBtnText: {
+      color: t.text,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    presetRow: {
+      flexDirection: 'row',
+      gap: 6,
+      flex: 1,
+      justifyContent: 'center',
+    },
+    chipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 14,
+    },
+    presetChip: {
+      backgroundColor: t.chipBg,
+      borderWidth: 1,
+      borderColor: t.chipBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 10,
+    },
+    presetChipActive: {
+      backgroundColor: t.accentBg,
+      borderColor: t.accent,
+    },
+    presetChipText: {
+      color: t.textSecondary,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    presetChipTextActive: {
+      color: t.accentText,
+      fontWeight: '700',
+    },
+    historyHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      paddingHorizontal: 18,
+      paddingBottom: 8,
+    },
+    historyCount: {
+      color: t.textMuted,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    clearLink: {
+      color: t.accentText,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    historyCard: {
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 14,
+      padding: 14,
+    },
+    historyTopRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    historyApp: {
+      color: t.accentText,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    historyTime: {
+      color: t.textMuted,
+      fontSize: 11,
+    },
+    historyTitle: {
+      color: t.text,
+      fontSize: 15,
+      fontWeight: '600',
+      marginTop: 4,
+    },
+    historyBody: {
+      color: t.textSecondary,
+      fontSize: 13,
+      marginTop: 3,
+    },
+    tabBar: {
+      flexDirection: 'row',
+      backgroundColor: t.surface,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      gap: 8,
+    },
+    tabBtn: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 10,
+      borderRadius: 12,
+    },
+    tabBtnActive: {
+      backgroundColor: t.surfaceAlt,
+    },
+    tabBtnText: {
+      color: t.textMuted,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    tabBtnTextActive: {
+      color: t.text,
+      fontWeight: '700',
+    },
+  });
+}

@@ -3,6 +3,7 @@ package com.notifalarm;
 import android.content.Context;
 import android.content.SharedPreferences;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -17,6 +18,8 @@ public final class AlarmPrefs {
     private static final String KEY_VOLUME_PERCENT = "alarm_volume_percent";
     private static final String KEY_SNOOZE_MINUTES = "snooze_minutes";
     private static final String KEY_VIBRATE_ENABLED = "vibrate_enabled";
+    private static final String KEY_THEME_MODE = "theme_mode";
+    private static final String KEY_APP_SCHEDULES = "app_schedules_json";
     private static final String KEY_HISTORY = "alarm_history_json";
     private static final int MAX_HISTORY_ENTRIES = 30;
 
@@ -72,6 +75,75 @@ public final class AlarmPrefs {
 
     public static void setVibrateEnabled(Context context, boolean enabled) {
         prefs(context).edit().putBoolean(KEY_VIBRATE_ENABLED, enabled).apply();
+    }
+
+    public static String getThemeMode(Context context) {
+        String mode = prefs(context).getString(KEY_THEME_MODE, "dark");
+        if ("light".equals(mode) || "system".equals(mode) || "dark".equals(mode)) {
+            return mode;
+        }
+        return "dark";
+    }
+
+    public static void setThemeMode(Context context, String mode) {
+        String normalized = "light".equals(mode) || "system".equals(mode) ? mode : "dark";
+        prefs(context).edit().putString(KEY_THEME_MODE, normalized).apply();
+    }
+
+    public static synchronized JSONObject getAppSchedules(Context context) {
+        String raw = prefs(context).getString(KEY_APP_SCHEDULES, null);
+        if (raw == null || raw.isEmpty()) {
+            return new JSONObject();
+        }
+        try {
+            return new JSONObject(raw);
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    public static synchronized void setAppSchedule(
+            Context context,
+            String packageName,
+            boolean enabled,
+            int startMinutes,
+            int endMinutes) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        int start = ((startMinutes % 1440) + 1440) % 1440;
+        int end = ((endMinutes % 1440) + 1440) % 1440;
+        JSONObject root = getAppSchedules(context);
+        try {
+            JSONObject entry = new JSONObject();
+            entry.put("enabled", enabled);
+            entry.put("startMinutes", start);
+            entry.put("endMinutes", end);
+            root.put(packageName, entry);
+            prefs(context).edit().putString(KEY_APP_SCHEDULES, root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static boolean isWithinAppSchedule(Context context, String packageName, long timestampMs) {
+        JSONObject root = getAppSchedules(context);
+        JSONObject entry = root.optJSONObject(packageName);
+        if (entry == null || !entry.optBoolean("enabled", false)) {
+            return true;
+        }
+        int start = entry.optInt("startMinutes", 0);
+        int end = entry.optInt("endMinutes", 0);
+        if (start == end) {
+            return true;
+        }
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(timestampMs);
+        int nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+        if (start < end) {
+            return nowMinutes >= start && nowMinutes < end;
+        }
+        // Overnight window (e.g. 22:00 to 07:00)
+        return nowMinutes >= start || nowMinutes < end;
     }
 
     public static synchronized void addHistory(

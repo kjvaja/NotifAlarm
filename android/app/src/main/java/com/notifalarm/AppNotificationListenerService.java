@@ -49,6 +49,10 @@ public class AppNotificationListenerService extends NotificationListenerService 
         }
 
         long now = System.currentTimeMillis();
+        if (!AlarmPrefs.isWithinAppSchedule(this, sourcePackage, now)) {
+            return;
+        }
+
         // Prevent rapid back-to-back updates from the same app within 3 seconds
         if (sourcePackage.equals(lastTriggerPkg) && (now - lastTriggerTimeMs) < 3000L) {
             return;

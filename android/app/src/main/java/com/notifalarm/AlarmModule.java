@@ -1,7 +1,9 @@
 package com.notifalarm;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.NotificationManager;
+import android.app.TimePickerDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -16,6 +18,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.format.DateFormat;
 import android.util.Base64;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationManagerCompat;
@@ -27,6 +30,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
+import com.facebook.react.bridge.UiThreadUtil;
 import com.facebook.react.bridge.WritableArray;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
@@ -34,11 +38,14 @@ import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 
 public class AlarmModule extends ReactContextBaseJavaModule {
 
@@ -346,10 +353,70 @@ public class AlarmModule extends ReactContextBaseJavaModule {
             if (settings.hasKey("vibrateEnabled")) {
                 AlarmPrefs.setVibrateEnabled(reactContext, settings.getBoolean("vibrateEnabled"));
             }
+            if (settings.hasKey("themeMode")) {
+                AlarmPrefs.setThemeMode(reactContext, settings.getString("themeMode"));
+            }
             promise.resolve(buildStateMap());
         } catch (Exception e) {
             promise.reject("UPDATE_SETTINGS_ERROR", e.getMessage(), e);
         }
+    }
+
+    @ReactMethod
+    public void setAppSchedule(
+            String packageName,
+            boolean enabled,
+            int startMinutes,
+            int endMinutes,
+            Promise promise) {
+        try {
+            AlarmPrefs.setAppSchedule(reactContext, packageName, enabled, startMinutes, endMinutes);
+            promise.resolve(buildStateMap());
+        } catch (Exception e) {
+            promise.reject("SET_APP_SCHEDULE_ERROR", e.getMessage(), e);
+        }
+    }
+
+    @ReactMethod
+    public void openTimePicker(int initialMinutes, Promise promise) {
+        UiThreadUtil.runOnUiThread(
+                () -> {
+                    Activity activity = reactContext.getCurrentActivity();
+                    if (activity == null || activity.isFinishing()) {
+                        promise.resolve(-1);
+                        return;
+                    }
+                    int normalized = ((initialMinutes % 1440) + 1440) % 1440;
+                    int hour = normalized / 60;
+                    int minute = normalized % 60;
+                    boolean is24Hour = DateFormat.is24HourFormat(activity);
+                    AtomicBoolean settled = new AtomicBoolean(false);
+
+                    TimePickerDialog dialog =
+                            new TimePickerDialog(
+                                    activity,
+                                    (view, selectedHour, selectedMinute) -> {
+                                        if (settled.compareAndSet(false, true)) {
+                                            promise.resolve(selectedHour * 60 + selectedMinute);
+                                        }
+                                    },
+                                    hour,
+                                    minute,
+                                    is24Hour);
+                    dialog.setOnCancelListener(
+                            d -> {
+                                if (settled.compareAndSet(false, true)) {
+                                    promise.resolve(-1);
+                                }
+                            });
+                    dialog.setOnDismissListener(
+                            d -> {
+                                if (settled.compareAndSet(false, true)) {
+                                    promise.resolve(-1);
+                                }
+                            });
+                    dialog.show();
+                });
     }
 
     @ReactMethod
@@ -441,12 +508,29 @@ public class AlarmModule extends ReactContextBaseJavaModule {
             activeAlarm.putDouble("timestamp", (double) AlarmService.currentTimestamp);
         }
 
+        WritableMap schedulesMap = Arguments.createMap();
+        JSONObject schedulesJson = AlarmPrefs.getAppSchedules(reactContext);
+        Iterator<String> keys = schedulesJson.keys();
+        while (keys.hasNext()) {
+            String pkg = keys.next();
+            JSONObject entry = schedulesJson.optJSONObject(pkg);
+            if (entry != null) {
+                WritableMap item = Arguments.createMap();
+                item.putBoolean("enabled", entry.optBoolean("enabled", false));
+                item.putInt("startMinutes", entry.optInt("startMinutes", 22 * 60));
+                item.putInt("endMinutes", entry.optInt("endMinutes", 7 * 60));
+                schedulesMap.putMap(pkg, item);
+            }
+        }
+
         WritableMap map = Arguments.createMap();
         map.putBoolean("monitoringEnabled", AlarmPrefs.isMonitoringEnabled(reactContext));
         map.putArray("selectedPackages", selectedArray);
+        map.putMap("appSchedules", schedulesMap);
         map.putInt("volumePercent", AlarmPrefs.getVolumePercent(reactContext));
         map.putInt("snoozeMinutes", AlarmPrefs.getSnoozeMinutes(reactContext));
         map.putBoolean("vibrateEnabled", AlarmPrefs.isVibrateEnabled(reactContext));
+        map.putString("themeMode", AlarmPrefs.getThemeMode(reactContext));
         map.putBoolean("isRinging", AlarmService.isRinging);
         map.putDouble("snoozeUntilMs", (double) AlarmService.snoozeUntilMs);
         if (activeAlarm != null) {

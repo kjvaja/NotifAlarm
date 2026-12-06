@@ -22,12 +22,22 @@ export interface ActiveAlarmInfo {
   timestamp: number;
 }
 
+export type ThemeMode = 'system' | 'dark' | 'light';
+
+export interface AppSchedule {
+  enabled: boolean;
+  startMinutes: number;
+  endMinutes: number;
+}
+
 export interface AlarmState {
   monitoringEnabled: boolean;
   selectedPackages: string[];
+  appSchedules: Record<string, AppSchedule>;
   volumePercent: number;
   snoozeMinutes: number;
   vibrateEnabled: boolean;
+  themeMode: ThemeMode;
   isRinging: boolean;
   snoozeUntilMs: number;
   activeAlarm: ActiveAlarmInfo | null;
@@ -90,8 +100,27 @@ export const AlarmNative = {
     volumePercent?: number;
     snoozeMinutes?: number;
     vibrateEnabled?: boolean;
+    themeMode?: ThemeMode;
   }): Promise<AlarmState> {
     return AlarmModule.updateSettings(settings);
+  },
+
+  async setAppSchedule(
+    packageName: string,
+    enabled: boolean,
+    startMinutes: number,
+    endMinutes: number,
+  ): Promise<AlarmState> {
+    return AlarmModule.setAppSchedule(
+      packageName,
+      enabled,
+      startMinutes,
+      endMinutes,
+    );
+  },
+
+  async openTimePicker(initialMinutes: number): Promise<number> {
+    return AlarmModule.openTimePicker(initialMinutes);
   },
 
   async testAlarm(): Promise<boolean> {
