@@ -206,6 +206,10 @@ public class AlarmModule extends ReactContextBaseJavaModule {
     @SuppressWarnings("deprecation")
     @ReactMethod
     public void getInstalledApps(Promise promise) {
+        if (!AlarmPrefs.hasInstalledAppsConsent(reactContext)) {
+            promise.resolve(Arguments.createArray());
+            return;
+        }
         ioExecutor.execute(
                 () -> {
                     try {
@@ -356,9 +360,22 @@ public class AlarmModule extends ReactContextBaseJavaModule {
             if (settings.hasKey("themeMode")) {
                 AlarmPrefs.setThemeMode(reactContext, settings.getString("themeMode"));
             }
+            if (settings.hasKey("appListLimit")) {
+                AlarmPrefs.setAppListLimit(reactContext, settings.getInt("appListLimit"));
+            }
             promise.resolve(buildStateMap());
         } catch (Exception e) {
             promise.reject("UPDATE_SETTINGS_ERROR", e.getMessage(), e);
+        }
+    }
+
+    @ReactMethod
+    public void setInstalledAppsConsent(boolean granted, Promise promise) {
+        try {
+            AlarmPrefs.setInstalledAppsConsent(reactContext, granted);
+            promise.resolve(buildStateMap());
+        } catch (Exception e) {
+            promise.reject("SET_CONSENT_ERROR", e.getMessage(), e);
         }
     }
 
@@ -531,6 +548,8 @@ public class AlarmModule extends ReactContextBaseJavaModule {
         map.putInt("snoozeMinutes", AlarmPrefs.getSnoozeMinutes(reactContext));
         map.putBoolean("vibrateEnabled", AlarmPrefs.isVibrateEnabled(reactContext));
         map.putString("themeMode", AlarmPrefs.getThemeMode(reactContext));
+        map.putBoolean("installedAppsConsent", AlarmPrefs.hasInstalledAppsConsent(reactContext));
+        map.putInt("appListLimit", AlarmPrefs.getAppListLimit(reactContext));
         map.putBoolean("isRinging", AlarmService.isRinging);
         map.putDouble("snoozeUntilMs", (double) AlarmService.snoozeUntilMs);
         if (activeAlarm != null) {

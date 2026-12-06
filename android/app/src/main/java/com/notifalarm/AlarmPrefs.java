@@ -20,6 +20,8 @@ public final class AlarmPrefs {
     private static final String KEY_VIBRATE_ENABLED = "vibrate_enabled";
     private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_APP_SCHEDULES = "app_schedules_json";
+    private static final String KEY_INSTALLED_APPS_CONSENT = "installed_apps_consent";
+    private static final String KEY_APP_LIST_LIMIT = "app_list_limit";
     private static final String KEY_HISTORY = "alarm_history_json";
     private static final int MAX_HISTORY_ENTRIES = 30;
 
@@ -88,6 +90,24 @@ public final class AlarmPrefs {
     public static void setThemeMode(Context context, String mode) {
         String normalized = "light".equals(mode) || "system".equals(mode) ? mode : "dark";
         prefs(context).edit().putString(KEY_THEME_MODE, normalized).apply();
+    }
+
+    public static boolean hasInstalledAppsConsent(Context context) {
+        return prefs(context).getBoolean(KEY_INSTALLED_APPS_CONSENT, false);
+    }
+
+    public static void setInstalledAppsConsent(Context context, boolean granted) {
+        prefs(context).edit().putBoolean(KEY_INSTALLED_APPS_CONSENT, granted).apply();
+    }
+
+    public static int getAppListLimit(Context context) {
+        int val = prefs(context).getInt(KEY_APP_LIST_LIMIT, 10);
+        return Math.max(0, Math.min(500, val));
+    }
+
+    public static void setAppListLimit(Context context, int limit) {
+        int clamped = Math.max(0, Math.min(500, limit));
+        prefs(context).edit().putInt(KEY_APP_LIST_LIMIT, clamped).apply();
     }
 
     public static synchronized JSONObject getAppSchedules(Context context) {

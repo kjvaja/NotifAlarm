@@ -38,6 +38,8 @@ export interface AlarmState {
   snoozeMinutes: number;
   vibrateEnabled: boolean;
   themeMode: ThemeMode;
+  installedAppsConsent: boolean;
+  appListLimit: number;
   isRinging: boolean;
   snoozeUntilMs: number;
   activeAlarm: ActiveAlarmInfo | null;
@@ -101,8 +103,13 @@ export const AlarmNative = {
     snoozeMinutes?: number;
     vibrateEnabled?: boolean;
     themeMode?: ThemeMode;
+    appListLimit?: number;
   }): Promise<AlarmState> {
     return AlarmModule.updateSettings(settings);
+  },
+
+  async setInstalledAppsConsent(granted: boolean): Promise<AlarmState> {
+    return AlarmModule.setInstalledAppsConsent(granted);
   },
 
   async setAppSchedule(
