@@ -1,8 +1,8 @@
-# NotiAlarm
+# NotifyRing
 
-**NotiAlarm** turns incoming Android notifications from your chosen apps into loud, full-screen alarms with **Dismiss** and **Snooze** controls—so you never miss critical messages, alerts, or calls.
+**NotifyRing** turns incoming Android notifications from your chosen apps into loud, full-screen alarms with **Dismiss** and **Snooze** controls—so you never miss critical messages, alerts, or calls.
 
-![NotiAlarm Feature Graphic](assets/store/notialarm-feature-graphic.png)
+![NotifyRing Feature Graphic](assets/store/notifyring-feature-graphic.png)
 
 ## Features
 
@@ -17,12 +17,12 @@
 ## Installing the APK (Android)
 
 1. Download `app-release.apk` and open it on your Android phone (allow *Install unknown apps* if prompted).
-2. Open **NotiAlarm** and tap **Setup** on the permission bar to grant:
-   - **Notification Access** (*NotiAlarm Listener*)
+2. Open **NotifyRing** and tap **Setup** on the permission bar to grant:
+   - **Notification Access** (*NotifyRing Listener*)
    - **Alarm Notifications** (`POST_NOTIFICATIONS`)
    - **Full-Screen Intent** (Android 14+, if prompted)
    - **Unrestricted Battery** (recommended so your phone OS doesn't pause background listening)
-3. **Android 13+ sideload note:** If *NotiAlarm Listener* is grayed out in Notification Access with *"Restricted setting"*, open **Settings → Apps → NotiAlarm → ⋮ (top-right) → Allow restricted settings**, then return and enable **NotiAlarm Listener**.
+3. **Android 13+ sideload note:** If *NotifyRing Listener* is grayed out in Notification Access with *"Restricted setting"*, open **Settings → Apps → NotifyRing → ⋮ (top-right) → Allow restricted settings**, then return and enable **NotifyRing Listener**.
 4. Tap **+ Select Apps**, choose the apps you want to watch, and tap **Save Selected Apps**.
 5. Tap **Test Alarm** to verify the full-screen alarm and sound.
 

@@ -90,7 +90,7 @@ android {
         }
     }
     defaultConfig {
-        applicationId "com.notifalarm"
+        applicationId "com.notifyring.alarm"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

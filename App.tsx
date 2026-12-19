@@ -358,7 +358,7 @@ function MainScreen() {
       if (enabled && !permissions.notificationListenerEnabled) {
         Alert.alert(
           'Notification Access Needed',
-          'Enable "NotiAlarm Listener" in Android Notification Access settings so alarms can trigger for your selected apps.',
+          'Enable "NotifyRing Listener" in Android Notification Access settings so alarms can trigger for your selected apps.',
           [
             { text: 'Later', style: 'cancel' },
             {
@@ -440,7 +440,7 @@ function MainScreen() {
       if (nextAdded.length > 0 && !permissions.notificationListenerEnabled) {
         Alert.alert(
           'Notification Access Needed',
-          'Enable "NotiAlarm Listener" in Android Notification Access settings so alarms can ring for your saved apps.',
+          'Enable "NotifyRing Listener" in Android Notification Access settings so alarms can ring for your saved apps.',
           [
             { text: 'Later', style: 'cancel' },
             {
@@ -643,7 +643,7 @@ function MainScreen() {
       {/* Header */}
       <View style={styles.header}>
         <View>
-          <Text style={styles.headerTitle}>NotiAlarm</Text>
+          <Text style={styles.headerTitle}>NotifyRing</Text>
           <Text style={styles.headerSubtitle}>
             {alarmState.monitoringEnabled
               ? `Watching ${alarmState.selectedPackages.length} active ${
@@ -828,7 +828,7 @@ function MainScreen() {
               Allow Access to Installed Apps?
             </Text>
             <Text style={styles.consentDesc}>
-              NotiAlarm needs your permission to view installed apps on your
+              NotifyRing needs your permission to view installed apps on your
               device so you can pick which apps to add to your alarm list. This
               list stays strictly on your phone.
             </Text>
@@ -1362,7 +1362,7 @@ function MainScreen() {
                 <View style={styles.emptyCard}>
                   <Text style={styles.emptyTitle}>No apps added yet</Text>
                   <Text style={styles.emptyText}>
-                    Tap "+ Select Apps" to choose the apps you want in NotiAlarm
+                    Tap "+ Select Apps" to choose the apps you want in NotifyRing
                     (for example, 5 apps). Only your saved apps appear here.
                   </Text>
                   <Pressable
